@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="ko">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>키퍼 프로필 뽑기</title>
+  <meta name="claude:search"
+    content="레버가 좌우로 빠르게 움직이는 동안 스페이스바를 눌러 멈추면 표정, 모자, 옷, 배경, 프레임이 차례로 뽑혀 크리스마스 프로필 이미지 캐릭터가 완성되는 미니게임입니다. 흰색·주황색 키퍼맨 안전모와 캡 모자, 안전조끼와 산타 재킷, 눈 오는 밤과 성탄 관제실 배경, 리스와 꼬마전구 프레임 중에서 뽑습니다. CCTV 모니터처럼 생긴 화면 안에서 진행되며 완성한 아바타는 PNG로 저장할 수 있는 룰렛형 캐릭터 메이커입니다.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link
+    href="https://fonts.googleapis.com/css2?family=Black+Han+Sans&family=Poppins:wght@700&family=Exo+2:wght@600&family=Noto+Sans+KR:wght@400;700;900&display=swap"
+    rel="stylesheet">
+  <style>
+    /*
+VOICE: 연말 파티처럼 들뜨고 장난스러운 뽑기 기계
+IDEA: 관제실 CCTV 모니터 한 대 = 캐릭터 카메라(CAM 25) + 레버식 뽑기판
+PICTURE: 크게 보이는 키퍼맨 아바타가 레버를 멈출 때마다 한 겹씩 꾸며짐
+COLOUR and TYPE: 숯색 베젤 + 키퍼 주황 #ff7a1a, 성탄 빨강·초록은 그림 안에서만; Black Han Sans 제목, Noto Sans KR 본문
+LAYOUT: 제목 → 모니터(왼쪽 아바타, 오른쪽 단계·카드·레버), 720px 아래에서 세로 스택
+*/
+    :root{color-scheme:light dark;--bg:light-dark(#eceff3,#0c0e11);--ink:light-dark(#16191e,#e9edf2);--mut:light-dark(#566070,#9aa5b4);--acc:#ff7a1a;--bez:#17191d}
+    :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+    *{box-sizing:border-box;min-width:0}
+    body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans KR",system-ui,sans-serif;overflow-x:clip}
+    .wrap{max-width:1040px;margin:0 auto;padding:clamp(16px,3vw,36px) max(4vw,12px)}
+    h1{font:400 clamp(32px,5vw,48px)/1.05 "Black Han Sans","Noto Sans KR",sans-serif;margin:0 0 6px;text-wrap:balance}
+    .sub{margin:0 0 18px;color:var(--mut);max-width:62ch}
+    .mon{background:var(--bez);border-radius:18px;padding:clamp(8px,1.6vw,16px);box-shadow:0 18px 40px -18px #0009,inset 0 1px 0 #ffffff14}
+    .scr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:clamp(14px,2.4vw,28px);background:#10141b;border-radius:8px;padding:clamp(12px,2.2vw,24px);color:#e9edf2}
+    .pv{position:relative;aspect-ratio:1;border-radius:14px;overflow:hidden;background:#000;transition:border-radius .5s;align-self:start}
+    .pv.round{border-radius:50%}
+    .pv canvas{display:block;width:100%;height:100%}
+    .hud{position:absolute;top:10px;left:12px;font:600 13px "Exo 2",sans-serif;color:#fff;text-shadow:0 1px 3px #000;display:flex;gap:6px;align-items:center;transition:opacity .3s}
+    .pv.round .hud{opacity:0}
+    .hud i{width:9px;height:9px;border-radius:50%;background:#ff3b3b;animation:blink 1s steps(2) infinite}
+    @keyframes blink{50%{opacity:.2}}
+    .steps{display:flex;flex-wrap:wrap;gap:6px;list-style:none;padding:0;margin:0 0 14px}
+    .steps li{font-size:13px;padding:4px 11px;border-radius:99px;background:#1d232d;color:#8b95a5}
+    .steps li.now{background:var(--acc);color:#1b0f04;font-weight:700}
+    .steps li.ok{background:#16382a;color:#86e3ae}
+    h2{font:400 clamp(24px,3vw,32px)/1.1 "Black Han Sans","Noto Sans KR",sans-serif;margin:0 0 4px}
+    .hint{margin:0 0 14px;color:#9aa5b4;font-size:15px}
+    .cards{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:8px}
+    .card{background:#1b212b;border-radius:11px;padding:6px 6px 8px;text-align:center;font-size:13px;line-height:1.3;color:#c9d1dc;transition:transform .08s,background .08s;outline:3px solid transparent}
+    .card canvas{display:block;width:100%;aspect-ratio:1;border-radius:7px;margin-bottom:6px}
+    .card.on{background:#2a3240;outline-color:#ffd23f;transform:translateY(-4px);color:#fff}
+    .card.pick{outline-color:#3ddc84;background:#173327;color:#fff;animation:pop .45s}
+    @keyframes pop{40%{transform:translateY(-8px) scale(1.06)}}
+    .track{position:relative;height:74px;margin:2px 0 14px}
+    .slot{position:absolute;left:0;right:0;bottom:8px;height:14px;border-radius:7px;background:#05070a;box-shadow:inset 0 2px 5px #000,0 1px 0 #ffffff1c}
+    .lever{position:absolute;bottom:15px;left:50%;width:0;height:0;transform-origin:0 0}
+    .stick{position:absolute;left:-4px;bottom:0;width:8px;height:44px;border-radius:4px;background:linear-gradient(90deg,#8a93a0,#eef1f5,#7d8694)}
+    .ball{position:absolute;left:-18px;bottom:34px;width:36px;height:36px;border-radius:50%;background:radial-gradient(circle at 34% 30%,#ffd0a6,#ff7a1a 46%,#a94205);box-shadow:0 4px 8px #0008}
+    .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+    .btn{min-height:48px;padding:0 22px;border-radius:12px;border:0;font:700 17px "Noto Sans KR",sans-serif;background:var(--acc);color:#1b0f04;cursor:pointer;box-shadow:0 3px 0 #a94205}
+    .btn:active{transform:translateY(2px);box-shadow:0 1px 0 #a94205}
+    .btn.ghost{background:#252c38;color:#e9edf2;box-shadow:0 3px 0 #0b0e13}
+    .btn:focus-visible{outline:3px solid #ffd23f;outline-offset:2px}
+    .btn[hidden]{display:none}
+    kbd{font:600 13px "Exo 2",sans-serif;padding:1px 7px;border-radius:5px;background:#0003;margin-left:6px}
+    .btn.ghost kbd{background:#0006}
+    .picks{list-style:none;padding:0;margin:0 0 16px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px}
+    .picks li{display:flex;justify-content:space-between;gap:8px;border-bottom:1px solid #ffffff14;padding:4px 0;font-size:15px}
+    .picks b{color:#ffb46e;font-weight:700}
+    .out{display:flex;gap:14px;align-items:center;margin-bottom:16px}
+    .out img{width:96px;height:96px;border-radius:50%;flex:none;box-shadow:0 0 0 3px #ff7a1a}
+    .out p{margin:0;font-size:14px;color:#9aa5b4}
+    .msg{min-height:1.5em;margin:10px 0 0;font-size:14px;color:#86e3ae}
+    .help{margin:14px 2px 0;color:var(--mut);font-size:14px}
+    @media(max-width:720px){.scr{grid-template-columns:minmax(0,1fr)}.pv{max-width:420px;width:100%;justify-self:center}}
+    @media(max-width:420px){.cards{gap:5px}.card{font-size:12px;padding:4px 4px 6px}}
+    @media(prefers-reduced-motion:reduce){.card,.pv{transition:none}.card.pick{animation:none}}
+  </style>
+</head>
+
+<body>
+  <div class="wrap">
+    <h1>키퍼 프로필 뽑기</h1>
+    <p class="sub">레버가 좌우로 달리는 동안 스페이스바를 눌러 멈추세요. 표정 → 모자 → 옷 → 배경 → 프레임을 차례로 뽑으면 크리스마스 프로필 이미지가 완성돼요.</p>
+    <div class="mon">
+      <div class="scr">
+        <div class="pv" id="pvBox"><canvas id="pv" width="720" height="720" aria-label="꾸미는 중인 캐릭터 미리보기"></canvas>
+          <div class="hud"><i></i>CAM 25 · REC</div>
+        </div>
+        <div>
+          <ol class="steps" id="steps"></ol>
+          <section id="game">
+            <h2 id="ttl"></h2>
+            <p class="hint" id="hint"></p>
+            <div class="cards" id="cards"></div>
+            <div class="track" aria-hidden="true">
+              <div class="slot"></div>
+              <div class="lever" id="lever"><div class="stick"></div><div class="ball"></div></div>
+            </div>
+            <div class="row">
+              <button class="btn" id="go">시작<kbd>Space</kbd></button>
+              <button class="btn ghost" id="again" hidden>다시 돌리기<kbd>R</kbd></button>
+            </div>
+          </section>
+          <section id="res" hidden>
+            <h2>프로필 완성!</h2>
+            <p class="hint">오늘의 뽑기 결과예요. 마음에 들면 저장해서 앱 프로필로 쓰세요.</p>
+            <ul class="picks" id="picks"></ul>
+            <div class="out"><img id="out" alt="완성된 프로필 이미지"><p>1024×1024 PNG로 저장돼요. 저장 버튼이 막혀 있으면 이 이미지를 길게 누르거나 우클릭해서 저장하세요.</p></div>
+            <div class="row">
+              <button class="btn" id="save">PNG 저장</button>
+              <button class="btn ghost" id="restart">처음부터<kbd>Space</kbd></button>
+            </div>
+            <p class="msg" id="msg" role="status"></p>
+          </section>
+        </div>
+      </div>
+    </div>
+    <p class="help">조작: <b>Space</b> 시작·멈추기·다음 단계, <b>R</b> 다시 돌리기(한 판에 2번). 화면 버튼으로도 할 수 있어요.</p>
+  </div>
+  <script>
+    {
+      const TAU = Math.PI * 2, PF = 'Poppins, "Noto Sans KR", sans-serif', MF = '"Exo 2", sans-serif';
+      const SK = '#f7d2b4', SKS = '#e6b08a', HAIR = '#3a2a22', INK = '#2b1d18';
+      const $ = s => document.querySelector(s);
+      const rnd = s => () => (s = (s * 16807) % 2147483647) / 2147483647;
+      const el = (c, x, y, rx, ry, r = 0) => { c.beginPath(); c.ellipse(x, y, rx, ry, r, 0, TAU) };
+      const rr = (c, x, y, w, h, r) => { c.beginPath(); c.roundRect(x, y, w, h, r) };
+      function txt (c, s, x, y, px, col, f = PF) { c.font = `${f === MF ? 600 : 700} ${px}px ${f}`; c.fillStyle = col; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(s, x, y) }
+      function flakes (c, n, seed, t, a) {
+        const r = rnd(seed); c.fillStyle = '#fff';
+        for (let i = 0; i < n; i++) {
+          const x0 = r() * 512, y0 = r() * 560, s = 1.5 + r() * 3.5, v = 14 + r() * 26;
+          const y = (y0 + t * v) % 560 - 24, x = x0 + Math.sin(t * .8 + i) * 8;
+          c.globalAlpha = a * (.45 + s / 9); c.beginPath(); c.arc(x, y, s, 0, TAU); c.fill()
+        } c.globalAlpha = 1
+      }
+      function xtree (c, x, y, s, t) {
+        for (let k = 0; k < 3; k++) { c.fillStyle = k % 2 ? '#145234' : '#0e3d28'; const w = (110 - k * 26) * s, b = y - k * 60 * s; c.beginPath(); c.moveTo(x - w, b); c.lineTo(x, b - 110 * s); c.lineTo(x + w, b); c.fill() }
+        const r = rnd(x | 1), L = ['#ffd27a', '#ff6b6b', '#7ee8ff', '#fff3c4'];
+        for (let i = 0; i < 14; i++) { const h = r(), px = x + (r() - .5) * 150 * s * (1 - h), py = y - h * 220 * s; c.globalAlpha = .55 + .45 * Math.sin(t * 3 + i); c.fillStyle = L[i % 4]; c.beginPath(); c.arc(px, py, 3.5, 0, TAU); c.fill() } c.globalAlpha = 1
+      }
+
+      /* ---------- 배경 ---------- */
+      const BG = {
+        none (c) {
+          const g = c.createLinearGradient(0, 0, 0, 512); g.addColorStop(0, '#e6ebf2'); g.addColorStop(1, '#bfc9d6'); c.fillStyle = g; c.fillRect(0, 0, 512, 512);
+          c.strokeStyle = '#ffffff70'; c.lineWidth = 2; c.beginPath(); for (let i = 32; i < 512; i += 64) { c.moveTo(i, 0); c.lineTo(i, 512); c.moveTo(0, i); c.lineTo(512, i) } c.stroke()
+        },
+        snow (c, t) {
+          const g = c.createLinearGradient(0, 0, 0, 512); g.addColorStop(0, '#0b1838'); g.addColorStop(.6, '#24427a'); g.addColorStop(1, '#4a6ca3'); c.fillStyle = g; c.fillRect(0, 0, 512, 512);
+          const r = rnd(7); c.fillStyle = '#fff'; for (let i = 0; i < 40; i++) { c.globalAlpha = .3 + .5 * Math.abs(Math.sin(t + i)); c.fillRect(r() * 512, r() * 260, 2, 2) } c.globalAlpha = 1;
+          const mg = c.createRadialGradient(408, 96, 20, 408, 96, 90); mg.addColorStop(0, '#fff6d677'); mg.addColorStop(1, '#fff6d600'); c.fillStyle = mg; c.fillRect(300, 0, 212, 200);
+          c.fillStyle = '#fff3cf'; c.beginPath(); c.arc(408, 96, 30, 0, TAU); c.fill(); c.fillStyle = '#e9dcb0'; c.beginPath(); c.arc(398, 90, 6, 0, TAU); c.arc(418, 106, 4, 0, TAU); c.fill();
+          c.fillStyle = '#cfdcef'; el(c, 110, 540, 280, 110); c.fill(); c.fillStyle = '#eef4fc'; el(c, 430, 548, 260, 120); c.fill();
+          // 눈 맞는 CCTV 기둥
+          c.fillStyle = '#55606f'; c.fillRect(54, 126, 10, 390); c.fillRect(54, 128, 40, 8);
+          c.fillStyle = '#e9edf2'; rr(c, 66, 134, 56, 13, 4); c.fill(); c.fillStyle = '#1d2430'; c.beginPath(); c.arc(94, 147, 19, 0, Math.PI); c.fill();
+          c.fillStyle = '#ffffff55'; c.beginPath(); c.arc(87, 153, 4, 0, TAU); c.fill();
+          c.fillStyle = (t * 2 | 0) % 2 ? '#ff3b3b' : '#6a1a1a'; c.beginPath(); c.arc(110, 140, 3, 0, TAU); c.fill();
+          c.fillStyle = '#fff'; el(c, 94, 133, 32, 7); c.fill();
+          flakes(c, 70, 11, t, .9)
+        },
+        tree (c, t) {
+          const g = c.createRadialGradient(256, 230, 40, 256, 256, 380); g.addColorStop(0, '#24694a'); g.addColorStop(1, '#071d14'); c.fillStyle = g; c.fillRect(0, 0, 512, 512);
+          const r = rnd(5), L = ['#ffd27a', '#ff6b6b', '#fff3c4', '#ff9f43'];
+          for (let i = 0; i < 30; i++) { const x = r() * 512, y = r() * 512, s = 8 + r() * 28; c.globalAlpha = .16 + .14 * Math.sin(t * 1.5 + i); c.fillStyle = L[i % 4]; c.beginPath(); c.arc(x, y, s, 0, TAU); c.fill() } c.globalAlpha = 1;
+          xtree(c, 30, 520, 1.25, t); xtree(c, 482, 520, 1.25, t);
+          c.strokeStyle = '#2a6e47'; c.lineWidth = 6; c.beginPath(); c.moveTo(-10, 30); c.quadraticCurveTo(256, 120, 522, 30); c.stroke();
+          for (let i = 1; i < 12; i++) { const u = i / 12, x = -10 + u * 532, y = (1 - u) * (1 - u) * 30 + 2 * u * (1 - u) * 120 + u * u * 30; c.fillStyle = ['#ff4d5e', '#ffd23f', '#5fd1ff'][i % 3]; c.beginPath(); c.arc(x, y + 6, 6, 0, TAU); c.fill() }
+        },
+        check (c, t) {
+          c.fillStyle = '#b81d2d'; c.fillRect(0, 0, 512, 512);
+          c.fillStyle = '#7a0f1c'; c.globalAlpha = .4; for (let i = 0; i < 512; i += 128) { c.fillRect(i, 0, 56, 512); c.fillRect(0, i, 512, 56) }
+          c.fillStyle = '#14502f'; c.globalAlpha = .6; for (let i = 86; i < 512; i += 128) { c.fillRect(i, 0, 10, 512); c.fillRect(0, i, 512, 10) }
+          c.fillStyle = '#fff'; c.globalAlpha = .35; for (let i = 26; i < 512; i += 128) { c.fillRect(i, 0, 2, 512); c.fillRect(0, i, 512, 2) }
+          c.globalAlpha = 1; flakes(c, 26, 3, t * .6, .8)
+        },
+        control (c, t) {
+          c.fillStyle = '#0a0f17'; c.fillRect(0, 0, 512, 512); const r = rnd(9);
+          for (let i = 0; i < 12; i++) {
+            const x = 16 + (i % 3) * 164, y = 12 + (i / 3 | 0) * 126, w = 152, h = 112;
+            c.fillStyle = '#1a222e'; rr(c, x, y, w, h, 8); c.fill();
+            const g = c.createLinearGradient(0, y, 0, y + h); g.addColorStop(0, '#132a45'); g.addColorStop(1, '#2d5a7c'); c.fillStyle = g; c.fillRect(x + 6, y + 6, w - 12, h - 12);
+            c.fillStyle = '#dfe8f2'; c.fillRect(x + 6, y + h - 26, w - 12, 20);
+            if (i % 3 === 1 || i === 9) { c.fillStyle = '#1f7a45'; c.beginPath(); c.moveTo(x + w / 2 - 22, y + h - 24); c.lineTo(x + w / 2, y + 26); c.lineTo(x + w / 2 + 22, y + h - 24); c.fill(); c.fillStyle = '#ffd23f'; c.beginPath(); c.arc(x + w / 2, y + 26, 4, 0, TAU); c.fill() }
+            c.fillStyle = '#fff'; for (let k = 0; k < 9; k++) { const fy = y + 8 + ((r() * 90 + t * 20) % (h - 34)); c.fillRect(x + 8 + r() * (w - 18), fy, 2, 2) }
+            txt(c, 'CAM ' + String(i + 1).padStart(2, '0'), x + 34, y + 17, 12, '#7dffb0', MF);
+            c.fillStyle = (t * 2 + i | 0) % 2 ? '#ff3b3b' : '#5e1a1a'; c.beginPath(); c.arc(x + w - 16, y + 17, 4, 0, TAU); c.fill()
+          }
+        }
+      };
+
+      /* ---------- 옷 ---------- */
+      const body = c => { c.beginPath(); c.moveTo(84, 512); c.bezierCurveTo(84, 428, 150, 388, 256, 388); c.bezierCurveTo(362, 388, 428, 428, 428, 512); c.closePath() };
+      function torso (c, col, fn) { body(c); c.fillStyle = col; c.fill(); c.save(); body(c); c.clip(); const g = c.createLinearGradient(84, 0, 428, 0); g.addColorStop(0, '#0000'); g.addColorStop(1, '#0003'); c.fillStyle = g; c.fillRect(0, 380, 512, 140); fn && fn(); c.restore() }
+      const CL = {
+        none (c) { torso(c, '#8f9aab', () => { c.strokeStyle = '#6f7a8b'; c.lineWidth = 8; c.beginPath(); c.arc(256, 392, 38, .1, Math.PI - .1); c.stroke() }) },
+        vest (c) {
+          torso(c, '#2d3a52', () => {
+            const vp = () => { c.beginPath(); c.moveTo(40, 512); c.lineTo(40, 420); c.lineTo(180, 392); c.lineTo(238, 470); c.lineTo(234, 512); c.moveTo(472, 512); c.lineTo(472, 420); c.lineTo(332, 392); c.lineTo(274, 470); c.lineTo(278, 512) };
+            vp(); c.fillStyle = '#ff7a1a'; c.fill(); c.save(); vp(); c.clip(); c.fillStyle = '#d9e0e6'; c.fillRect(0, 474, 512, 18); c.fillStyle = '#fff'; c.fillRect(0, 476, 512, 4); c.restore();
+            c.strokeStyle = '#c4530a'; c.lineWidth = 3; vp(); c.stroke(); txt(c, 'keeper', 338, 444, 19, '#fff')
+          })
+        },
+        hoodie (c) {
+          torso(c, '#ff7a1a', () => {
+            c.fillStyle = '#e0640f'; rr(c, 176, 482, 160, 60, 18); c.fill();
+            txt(c, 'keeper', 256, 458, 32, '#fff');
+            c.strokeStyle = '#fff'; c.lineWidth = 5; c.lineCap = 'round'; c.beginPath(); c.moveTo(236, 402); c.lineTo(232, 430); c.moveTo(276, 402); c.lineTo(280, 430); c.stroke()
+          });
+          c.strokeStyle = '#e0640f'; c.lineWidth = 16; el(c, 256, 396, 58, 18); c.stroke()
+        },
+        sweater (c) {
+          torso(c, '#c8283a', () => {
+            c.fillStyle = '#f4efe6'; c.fillRect(0, 446, 512, 40);
+            for (let x = 20; x < 512; x += 44) { c.fillStyle = '#1f7a45'; c.beginPath(); c.moveTo(x - 12, 482); c.lineTo(x, 452); c.lineTo(x + 12, 482); c.fill(); c.fillStyle = '#c8283a'; c.fillRect(x + 20, 464, 4, 4) }
+            c.fillStyle = '#fff'; for (let x = 10; x < 512; x += 30) { c.fillRect(x, 426, 6, 6); c.fillRect(x + 15, 500, 6, 6) }
+          });
+          c.strokeStyle = '#9c1b2b'; c.lineWidth = 14; el(c, 256, 394, 50, 15); c.stroke()
+        },
+        santa (c) {
+          torso(c, '#d42a3a', () => {
+            c.fillStyle = '#fbfbf7'; c.fillRect(234, 388, 44, 130); for (let y = 400; y < 520; y += 16) { c.beginPath(); c.arc(234, y, 8, 0, TAU); c.arc(278, y + 8, 8, 0, TAU); c.fill() }
+            c.fillStyle = '#ff7a1a'; rr(c, 306, 432, 78, 26, 8); c.fill(); txt(c, 'keeper', 345, 445, 16, '#fff')
+          });
+          c.strokeStyle = '#fbfbf7'; c.lineWidth = 26; el(c, 256, 394, 60, 18); c.stroke();
+          c.fillStyle = '#fbfbf7'; for (let a = 0; a < TAU; a += TAU / 16) { c.beginPath(); c.arc(256 + Math.cos(a) * 66, 394 + Math.sin(a) * 24, 9, 0, TAU); c.fill() }
+        }
+      };
+
+      /* ---------- 얼굴 ---------- */
+      const EL = 212, ER = 300, EY = 296;
+      const dot = (c, x) => { c.fillStyle = INK; el(c, x, EY, 10, 13); c.fill(); c.fillStyle = '#fff'; c.beginPath(); c.arc(x + 3, EY - 5, 3.5, 0, TAU); c.fill() };
+      const arcEye = (c, x) => { c.strokeStyle = INK; c.lineWidth = 8; c.lineCap = 'round'; c.beginPath(); c.arc(x, EY + 8, 14, Math.PI * 1.15, Math.PI * 1.85); c.stroke() };
+      const openMouth = c => { c.beginPath(); c.moveTo(222, 330); c.quadraticCurveTo(256, 384, 290, 330); c.closePath(); c.fillStyle = '#7b2b2a'; c.fill(); c.save(); c.clip(); c.fillStyle = '#ff8a8a'; el(c, 256, 360, 20, 11); c.fill(); c.fillStyle = '#fff'; c.fillRect(220, 326, 72, 8); c.restore() };
+      const heart = (c, x, y, s) => { c.beginPath(); c.moveTo(x, y + s * .9); c.bezierCurveTo(x - s * 1.6, y - s * .1, x - s * .6, y - s * 1.3, x, y - s * .4); c.bezierCurveTo(x + s * .6, y - s * 1.3, x + s * 1.6, y - s * .1, x, y + s * .9); c.fill() };
+      const FACE = {
+        none (c) { dot(c, EL); dot(c, ER); c.strokeStyle = INK; c.lineWidth = 6; c.lineCap = 'round'; c.beginPath(); c.arc(256, 326, 16, .35, Math.PI - .35); c.stroke() },
+        smile (c) { arcEye(c, EL); arcEye(c, ER); openMouth(c) },
+        wink (c) {
+          dot(c, EL); arcEye(c, ER);
+          c.fillStyle = '#ff6f7d'; c.beginPath(); c.arc(266, 344, 10, 0, Math.PI); c.fill();
+          c.strokeStyle = INK; c.lineWidth = 6; c.lineCap = 'round'; c.beginPath(); c.moveTo(228, 334); c.quadraticCurveTo(256, 356, 286, 334); c.stroke()
+        },
+        wow (c) {
+          for (const x of [EL, ER]) { c.fillStyle = '#fff'; c.beginPath(); c.arc(x, EY, 19, 0, TAU); c.fill(); c.strokeStyle = INK; c.lineWidth = 3; c.stroke(); c.fillStyle = INK; c.beginPath(); c.arc(x, EY + 2, 11, 0, TAU); c.fill(); c.fillStyle = '#fff'; c.beginPath(); c.arc(x + 4, EY - 3, 4, 0, TAU); c.fill() }
+          c.strokeStyle = HAIR; c.lineWidth = 6; c.lineCap = 'round'; for (const x of [EL, ER]) { c.beginPath(); c.arc(x, EY - 18, 18, Math.PI * 1.25, Math.PI * 1.75); c.stroke() }
+          c.fillStyle = '#7b2b2a'; el(c, 256, 348, 13, 17); c.fill()
+        },
+        love (c) { c.fillStyle = '#e8304a'; heart(c, EL, EY, 17); heart(c, ER, EY, 17); c.fillStyle = '#ffffffaa'; for (const x of [EL, ER]) { c.beginPath(); c.arc(x - 8, EY - 8, 4, 0, TAU); c.fill() } openMouth(c) },
+        cool (c) {
+          c.strokeStyle = INK; c.lineWidth = 6; c.lineCap = 'round'; c.beginPath(); c.moveTo(234, 344); c.quadraticCurveTo(266, 352, 288, 334); c.stroke();
+          const g = c.createLinearGradient(0, 276, 0, 316); g.addColorStop(0, '#2c3442'); g.addColorStop(1, '#0d1016');
+          c.fillStyle = g; rr(c, 176, 276, 70, 40, 12); c.fill(); rr(c, 266, 276, 70, 40, 12); c.fill();
+          c.strokeStyle = '#ff7a1a'; c.lineWidth = 4; rr(c, 176, 276, 70, 40, 12); c.stroke(); rr(c, 266, 276, 70, 40, 12); c.stroke(); c.beginPath(); c.moveTo(246, 288); c.lineTo(266, 288); c.moveTo(176, 284); c.lineTo(150, 278); c.moveTo(336, 284); c.lineTo(362, 278); c.stroke();
+          c.strokeStyle = '#ffffff55'; c.lineWidth = 4; c.beginPath(); c.moveTo(188, 304); c.lineTo(204, 284); c.moveTo(278, 304); c.lineTo(294, 284); c.stroke()
+        }
+      };
+
+      /* ---------- 모자 ---------- */
+      function hardHat (c, m, sh, li, tc) {
+        c.fillStyle = sh; el(c, 256, 206, 168, 26); c.fill();
+        const g = c.createLinearGradient(130, 90, 380, 210); g.addColorStop(0, li); g.addColorStop(.5, m); g.addColorStop(1, sh);
+        c.fillStyle = g; c.beginPath(); c.ellipse(256, 204, 140, 118, 0, Math.PI, TAU); c.closePath(); c.fill();
+        c.fillStyle = m; c.beginPath(); c.ellipse(256, 204, 168, 22, 0, 0, Math.PI); c.fill();
+        c.strokeStyle = sh; c.lineWidth = 3; c.beginPath(); c.ellipse(256, 204, 140, 10, 0, 0, Math.PI); c.stroke();
+        c.fillStyle = sh; rr(c, 238, 88, 36, 58, 14); c.fill(); c.fillStyle = li; rr(c, 246, 93, 10, 48, 5); c.fill();
+        txt(c, 'keeper', 256, 174, 38, tc);
+        c.fillStyle = '#ffffff60'; el(c, 180, 136, 28, 11, -.7); c.fill()
+      }
+      const HAT = {
+        none () { },
+        white (c) { hardHat(c, '#f4f6f9', '#bfc6d0', '#ffffff', '#ff7a1a') },
+        orange (c) { hardHat(c, '#ff7a1a', '#c4530a', '#ffab66', '#ffffff') },
+        cap (c) {
+          const g = c.createLinearGradient(140, 100, 380, 220); g.addColorStop(0, '#454c5d'); g.addColorStop(1, '#1a1e26');
+          c.fillStyle = g; c.beginPath(); c.ellipse(256, 216, 132, 120, 0, Math.PI, TAU); c.closePath(); c.fill();
+          c.strokeStyle = '#00000060'; c.lineWidth = 3; c.beginPath(); c.moveTo(256, 98); c.quadraticCurveTo(196, 130, 186, 214); c.moveTo(256, 98); c.quadraticCurveTo(316, 130, 326, 214); c.stroke();
+          c.fillStyle = '#ff7a1a'; c.beginPath(); c.arc(256, 99, 9, 0, TAU); c.fill();
+          txt(c, 'keeper', 256, 178, 32, '#ff7a1a');
+          c.fillStyle = '#c4530a'; c.beginPath(); c.ellipse(256, 214, 152, 40, 0, 0, Math.PI); c.fill();
+          c.fillStyle = '#ff7a1a'; c.beginPath(); c.ellipse(256, 212, 150, 34, 0, 0, Math.PI); c.fill();
+          c.strokeStyle = '#ffffff77'; c.lineWidth = 2; c.setLineDash([6, 6]); c.beginPath(); c.ellipse(256, 212, 130, 24, 0, .25, Math.PI - .25); c.stroke(); c.setLineDash([])
+        }
+      };
+
+      /* ---------- 프레임 ---------- */
+      const FR = {
+        none () { },
+        wreath (c) {
+          const G = ['#1f6b3a', '#2f8a4a', '#175a30'];
+          for (let i = 0; i < 96; i++) { const a = i / 96 * TAU, r = 228 + (i % 3 - 1) * 10; c.fillStyle = G[i % 3]; el(c, 256 + Math.cos(a) * r, 256 + Math.sin(a) * r, 22, 9, a + Math.PI / 2 + (i % 2 ? .5 : -.5)); c.fill() }
+          for (let k = 0; k < 14; k++) { const a = k / 14 * TAU + .2; for (const [dx, dy] of [[0, 0], [9, 5], [-3, 10]]) { const x = 256 + Math.cos(a) * 226 + dx, y = 256 + Math.sin(a) * 226 + dy; c.fillStyle = '#d8213a'; c.beginPath(); c.arc(x, y, 6.5, 0, TAU); c.fill(); c.fillStyle = '#ffffff99'; c.beginPath(); c.arc(x - 2, y - 2, 2, 0, TAU); c.fill() } }
+          c.fillStyle = '#c8102e'; el(c, 226, 480, 30, 16, -.4); c.fill(); el(c, 286, 480, 30, 16, .4); c.fill();
+          c.beginPath(); c.moveTo(248, 486); c.lineTo(222, 512); c.lineTo(240, 512); c.lineTo(256, 492); c.lineTo(272, 512); c.lineTo(290, 512); c.lineTo(264, 486); c.fill();
+          c.fillStyle = '#9c0b23'; c.beginPath(); c.arc(256, 484, 11, 0, TAU); c.fill()
+        },
+        candy (c) {
+          c.lineWidth = 28; for (let i = 0; i < 56; i++) { c.strokeStyle = i % 2 ? '#d81e34' : '#fffaf5'; c.beginPath(); c.arc(256, 256, 234, i / 56 * TAU, (i + 1) / 56 * TAU + .01); c.stroke() }
+          c.strokeStyle = '#2f8a4a'; c.lineWidth = 4; c.beginPath(); c.arc(256, 256, 218, 0, TAU); c.stroke();
+          c.fillStyle = '#1f7a45'; el(c, 236, 22, 20, 9, -.4); c.fill(); el(c, 276, 22, 20, 9, .4); c.fill();
+          c.fillStyle = '#d8213a'; for (const [x, y] of [[250, 28], [262, 28], [256, 18]]) { c.beginPath(); c.arc(x, y, 7, 0, TAU); c.fill() }
+        },
+        lights (c, t) {
+          const P = a => 230 + Math.sin(a * 24) * 6;
+          c.strokeStyle = '#1d3b2a'; c.lineWidth = 4; c.beginPath(); for (let i = 0; i <= 240; i++) { const a = i / 240 * TAU, r = P(a); c.lineTo(256 + Math.cos(a) * r, 256 + Math.sin(a) * r) } c.stroke();
+          const L = ['#ff4d5e', '#ffd23f', '#3ddc84', '#5fb8ff', '#ff9f43'];
+          for (let i = 0; i < 30; i++) {
+            const a = i / 30 * TAU, r = P(a) + 12, x = 256 + Math.cos(a) * r, y = 256 + Math.sin(a) * r, on = .55 + .45 * Math.sin(t * 4 + i * 1.7);
+            const g = c.createRadialGradient(x, y, 2, x, y, 26); g.addColorStop(0, L[i % 5] + 'aa'); g.addColorStop(1, L[i % 5] + '00');
+            c.globalAlpha = on; c.fillStyle = g; c.fillRect(x - 26, y - 26, 52, 52); c.globalAlpha = .6 + .4 * on;
+            c.fillStyle = L[i % 5]; el(c, x, y, 8, 13, a + Math.PI / 2); c.fill(); c.globalAlpha = 1;
+            c.fillStyle = '#2a2f36'; el(c, 256 + Math.cos(a) * (r - 13), 256 + Math.sin(a) * (r - 13), 5, 4, a + Math.PI / 2); c.fill()
+          }
+        },
+        cctv (c, t) {
+          c.fillStyle = '#fff'; c.globalAlpha = .05; for (let y = 0; y < 512; y += 4) c.fillRect(0, y, 512, 1); c.globalAlpha = 1;
+          flakes(c, 40, 21, t, .85);
+          c.strokeStyle = '#ffffffcc'; c.lineWidth = 2; c.setLineDash([4, 8]); c.beginPath(); c.arc(256, 256, 238, 0, TAU); c.stroke(); c.setLineDash([]);
+          c.lineWidth = 7; c.lineCap = 'round'; for (let k = 0; k < 4; k++) { const a = Math.PI / 4 + k * Math.PI / 2; c.beginPath(); c.arc(256, 256, 226, a - .28, a + .28); c.stroke() }
+          c.fillStyle = '#0008'; rr(c, 196, 42, 120, 32, 16); c.fill(); rr(c, 150, 446, 212, 30, 15); c.fill();
+          c.fillStyle = (t * 2 | 0) % 2 ? '#ff3b3b' : '#ff3b3b55'; c.beginPath(); c.arc(220, 58, 7, 0, TAU); c.fill();
+          txt(c, 'REC', 270, 59, 20, '#fff', MF); txt(c, '2026.12.25  00:00', 256, 462, 17, '#fff', MF)
+        }
+      };
+
+      function head (c) {
+        c.fillStyle = SKS; c.beginPath(); rr(c, 226, 330, 60, 80, 22); c.fill();
+        for (const x of [146, 366]) { c.fillStyle = SK; c.beginPath(); c.arc(x, 288, 22, 0, TAU); c.fill(); c.fillStyle = SKS; el(c, x, 288, 9, 12); c.fill() }
+        c.fillStyle = SK; c.beginPath(); c.arc(256, 268, 112, 0, TAU); c.fill();
+        c.fillStyle = HAIR; c.beginPath(); c.arc(256, 262, 119, Math.PI * .92, Math.PI * 2.08); c.closePath(); c.fill();
+        c.fillStyle = SK; el(c, 256, 300, 100, 92); c.fill();
+        c.fillStyle = HAIR; c.beginPath(); c.moveTo(196, 216); c.quadraticCurveTo(252, 246, 306, 206); c.quadraticCurveTo(262, 196, 196, 216); c.fill()
+      }
+      function drawAv (c, size, st, t) {
+        c.save(); c.setTransform(size / 512, 0, 0, size / 512, 0, 0);
+        BG[st.bg || 'none'](c, t); head(c); CL[st.cloth || 'none'](c);
+        if (st.face !== 'cool') { c.fillStyle = '#ff8f8f70'; el(c, 184, 330, 17, 10); c.fill(); el(c, 328, 330, 17, 10); c.fill() }
+        FACE[st.face || 'none'](c); HAT[st.hat || 'none'](c); FR[st.frame || 'none'](c, t); c.restore()
+      }
+
+      /* ---------- 게임 ---------- */
+      const ST = [
+        { k: 'face', n: '표정', o: [['smile', '활짝 웃음'], ['wink', '찡긋 윙크'], ['wow', '깜짝'], ['love', '하트 뿅'], ['cool', '선글라스']] },
+        { k: 'hat', n: '모자', o: [['white', '흰색 키퍼맨'], ['orange', '주황 키퍼맨'], ['cap', '키퍼 캡']] },
+        { k: 'cloth', n: '옷', o: [['vest', '안전조끼'], ['hoodie', '키퍼 후드'], ['sweater', '눈꽃 니트'], ['santa', '산타 재킷']] },
+        { k: 'bg', n: '배경', o: [['snow', '눈 오는 밤'], ['tree', '트리 불빛'], ['check', '레드 체크'], ['control', '성탄 관제실']] },
+        { k: 'frame', n: '프레임', o: [['wreath', '호랑가시 리스'], ['candy', '캔디케인'], ['lights', '꼬마전구'], ['cctv', 'REC 뷰파인더']] }
+      ];
+      const pv = $('#pv'), pc = pv.getContext('2d'), lever = $('#lever'), go = $('#go'), again = $('#again');
+      let s = 0, cur = {}, mode = 'ready', p = 0, idx = 0, tries = 2, last = performance.now(), cards = [];
+      let dl = null; try { window.claude?.use?.('downloads')?.then(d => dl = d, () => { }) } catch { }
+
+      let ac; const tone = (f, d, v = .04, ty = 'square', at = 0) => { if (!ac) return; const o = ac.createOscillator(), g = ac.createGain(), t0 = ac.currentTime + at; o.type = ty; o.frequency.value = f; g.gain.setValueAtTime(v, t0); g.gain.exponentialRampToValueAtTime(.0001, t0 + d); o.connect(g).connect(ac.destination); o.start(t0); o.stop(t0 + d) };
+      const audio = () => { try { ac = ac || new AudioContext(); ac.resume() } catch { } };
+
+      function stage () {
+        const st = ST[s]; steps();
+        $('#ttl').textContent = `${s + 1}단계 · ${st.n} 뽑기`;
+        $('#cards').style.setProperty('--n', st.o.length);
+        $('#cards').innerHTML = st.o.map(o => `<div class="card"><canvas width="200" height="200"></canvas>${o[1]}</div>`).join('');
+        cards = [...document.querySelectorAll('.card')]; thumbs(); idx = -1; p = Math.random() * 2; ui()
+      }
+      function steps () { $('#steps').innerHTML = ST.map((x, i) => `<li class="${i < s || mode === 'done' ? 'ok' : i === s ? 'now' : ''}">${i + 1}. ${x.n}</li>`).join('') }
+      function thumbs () { const st = ST[s]; cards.forEach((cd, i) => drawAv(cd.firstChild.getContext('2d'), 200, { ...cur, [st.k]: st.o[i][0] }, 0)) }
+      function ui () {
+        if (mode === 'done') return;
+        const lastSt = s === ST.length - 1;
+        go.firstChild.textContent = mode === 'ready' ? '시작' : mode === 'spin' ? '멈춰!' : lastSt ? '완성하기' : '다음 단계';
+        again.hidden = mode !== 'lock' || !tries; again.firstChild.textContent = `다시 돌리기 (${tries}번 남음)`;
+        $('#hint').textContent = mode === 'ready' ? '시작을 누르면 레버가 좌우로 달려요.' : mode === 'spin' ? '스페이스바로 레버를 멈추세요!' : `${ST[s].o[idx][1]} 당첨! ${lastSt ? '완성하기를 눌러 결과를 보세요.' : '다음 단계로 넘어가요.'}`
+      }
+      function primary () {
+        audio();
+        if (mode === 'done') return restart();
+        if (mode === 'ready') { mode = 'spin'; ui(); return }
+        if (mode === 'spin') {
+          mode = 'lock'; cur[ST[s].k] = ST[s].o[idx][0]; cards[idx].classList.add('pick');
+          [523, 659, 784, 1047].forEach((f, i) => tone(f, .18, .05, 'triangle', i * .07)); ui(); return
+        }
+        if (s < ST.length - 1) { s++; mode = 'spin'; stage() } else finish()
+      }
+      function retry () { if (mode !== 'lock' || !tries) return; tries--; delete cur[ST[s].k]; cards[idx].classList.remove('pick'); mode = 'spin'; tone(330, .15, .05, 'sawtooth'); ui() }
+      function png () { const cv = document.createElement('canvas'); cv.width = cv.height = 1024; drawAv(cv.getContext('2d'), 1024, cur, 0); return cv }
+      function finish () {
+        mode = 'done'; $('#game').hidden = true; $('#res').hidden = false; $('#pvBox').classList.add('round'); $('#msg').textContent = '';
+        $('#picks').innerHTML = ST.map(x => `<li>${x.n}<b>${x.o.find(o => o[0] === cur[x.k])[1]}</b></li>`).join('');
+        $('#out').src = png().toDataURL('image/png'); steps(); $('#save').focus()
+      }
+      function restart () { s = 0; cur = {}; tries = 2; mode = 'ready'; $('#game').hidden = false; $('#res').hidden = true; $('#pvBox').classList.remove('round'); stage() }
+      async function save () {
+        const msg = m => $('#msg').textContent = m, blob = await new Promise(r => png().toBlob(r, 'image/png')), name = 'keeper-profile.png';
+        if (dl) { try { await dl.save({ filename: name, data: blob }); msg('저장했어요. 프로필 사진으로 등록해 보세요!') } catch (e) { msg(e?.code === 'declined' ? '저장을 취소했어요.' : '여기서는 저장할 수 없어요. 위 이미지를 길게 누르거나 우클릭해서 저장하세요.') } return }
+        try { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); msg('다운로드를 시작했어요.') } catch { msg('위 이미지를 길게 누르거나 우클릭해서 저장하세요.') }
+      }
+
+      function loop (now) {
+        const dt = Math.min(.05, (now - last) / 1000); last = now; const t = now / 1000, st = ST[s], n = st.o.length;
+        let view = cur;
+        if (mode === 'spin') {
+          p += dt * (1.35 + s * .22); const ph = p % 2, pos = 1 - Math.abs(ph - 1), ni = Math.min(n - 1, pos * n | 0);
+          lever.style.left = pos * 100 + '%'; lever.style.transform = `rotate(${ph < 1 ? 14 : -14}deg)`;
+          if (ni !== idx) { cards[idx]?.classList.remove('on'); cards[ni].classList.add('on'); idx = ni; tone(880 + ni * 60, .03, .02) }
+          view = { ...cur, [st.k]: st.o[idx][0] }
+        } else if (mode === 'ready') { lever.style.left = '50%'; lever.style.transform = `rotate(${Math.sin(t * 3) * 6}deg)` }
+        else if (mode === 'lock') lever.style.transform = 'rotate(0deg)';
+        drawAv(pc, 720, view, t); requestAnimationFrame(loop)
+      }
+
+      go.onclick = primary; again.onclick = retry; $('#restart').onclick = restart; $('#save').onclick = save;
+      addEventListener('keydown', e => {
+        if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) primary() }
+        else if (e.code === 'KeyR' && !e.repeat) retry()
+      });
+      addEventListener('keyup', e => { if (e.code === 'Space') e.preventDefault() });
+      stage(); requestAnimationFrame(loop);
+      document.fonts?.ready.then(() => { if (mode !== 'done') thumbs() })
+    }
+  </script>
+</body>
+
+</html>
