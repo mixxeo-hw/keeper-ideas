@@ -101,7 +101,9 @@
   /* 게임 카드 */
   .games {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    grid-template-columns: repeat(2, 1fr);
+    max-width: 760px;
+    margin: 0 auto;
     gap: 22px;
   }
   .game {
@@ -188,6 +190,7 @@
   }
 
   @media (max-width: 600px) {
+    .games { grid-template-columns: 1fr; }
     .game.selected::before { display: none; }
     .hud { font-size: 9px; }
   }
@@ -237,6 +240,13 @@
         <span class="icon">🚨</span>
         <span class="name">좀도둑을 잡아라</span>
         <span class="desc">NVR 화면 속 수상한 손님을<br>찾아 잡아내세요</span>
+        <span class="start">PRESS START</span>
+      </a>
+      <a class="game" href="./spider-swing/spider-swing.html">
+        <span class="no">04</span>
+        <span class="icon">🕸️</span>
+        <span class="name">스파이더 스윙</span>
+        <span class="desc">거미줄을 쏘아 밤의 도시<br>빌딩 사이를 날아가세요</span>
         <span class="start">PRESS START</span>
       </a>
     </nav>
