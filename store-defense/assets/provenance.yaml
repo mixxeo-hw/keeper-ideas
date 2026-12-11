@@ -1,0 +1,12 @@
+# Where each file in assets/ came from, one entry per file.
+- path: assets/keeper-logo.png
+  origin: you
+  tool: "copied from the person's own repo: keeper-ideas/catch-the-shoplifter/assets/keeper-logo.png (the Keeper logo they pasted there)"
+  date: 2026-12-11
+  ships: false
+- path: assets/keeper-logo.js
+  origin: code
+  tool: "base64 of assets/keeper-logo.png wrapped as window.KEEPER_LOGO"
+  model: "claude-fable-5-2"
+  date: 2026-12-11
+  ships: true
