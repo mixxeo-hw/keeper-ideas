@@ -1,0 +1,886 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: 영상이 끊긴 30초~1분 동안, 수상한 손님을 찾아 탭하는 게 "한 판 더"를 부를 만큼 재미있는가? -->
+<!-- Date: 2026-12-10 -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Catch the Shoplifter (좀도둑을 잡아라)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b1020; overflow: hidden; touch-action: none; }
+  body { font-variant-numeric: tabular-nums; -webkit-user-select: none; user-select: none; }
+  canvas { display: block; margin: 0 auto; -webkit-tap-highlight-color: transparent; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script src="config.js"></script>
+<script src="assets/keeper-logo.js"></script>
+<script>
+'use strict';
+// Catch the Shoplifter: a 2x2 CCTV wall, tap the customer who pockets an item.
+// Keeps the starter's check hooks: fixed step, clock hook, window.game, scenes play and figures.
+
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value }); // live: tune.speed is CONFIG.speed.value
+const STEP = 1 / 60;            // simulation step in seconds
+const W = 720, H = 1280;        // logical size: phone portrait
+const PIXEL = false;
+const FONT = '"Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", "Segoe UI", sans-serif';
+const TITLE = '좀도둑을 잡아라';
+const CONTROLS = ['수상한 손님을 탭해서 잡으세요', '두리번거리다 물건을 주머니에 넣는 사람이 도둑!', '손님을 잘못 잡거나 도둑을 놓치면 배지 -1', 'PC: 방향키로 조준, Space로 잡기 · P 일시정지 · M 소리'];
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 };
+const CHEAP = params.get('render') === 'cheap';
+let seed;
+function rng() { // mulberry32; every gameplay random call reads this, never Math.random
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const pick = a => a[Math.floor(rng() * a.length)];
+const events = [];
+
+// ---- Screen ---------------------------------------------------------------------------
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let viewScale = 1;
+function fit() {
+  const k = Math.min(innerWidth / W, innerHeight / H);
+  const s = k;
+  const r = s * (devicePixelRatio || 1);
+  viewScale = s;
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  canvas.style.width = Math.round(W * s) + 'px'; canvas.style.height = Math.round(H * s) + 'px';
+  canvas.style.marginTop = Math.max(0, Math.floor((innerHeight - H * s) / 2)) + 'px';
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.imageSmoothingEnabled = true;
+}
+addEventListener('resize', fit); fit();
+function clear(c) { ctx.fillStyle = c; ctx.fillRect(0, 0, W, H); }
+function text(s, x, y, size, c, align = 'center', weight = '600') {
+  ctx.fillStyle = c; ctx.font = `${weight} ${size}px ${FONT}`; ctx.textAlign = align;
+  ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
+}
+function rrect(x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+}
+
+// ---- Input ------------------------------------------------------------------------------
+const down = new Set(), hit = new Set();
+const pressed = code => hit.has(code);
+const taps = []; // pointer taps in logical coords, consumed by the step
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+addEventListener('pointerdown', e => { // the whole window: a tap near the canvas edge still counts
+  startAudio();
+  const r = canvas.getBoundingClientRect();
+  taps.push({ x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H });
+  events.push({ type: 'tap', x: Math.round(taps[taps.length - 1].x), y: Math.round(taps[taps.length - 1].y) });
+  e.preventDefault();
+});
+addEventListener('blur', () => { down.clear(); if (scene === 'play') pauseGame('away'); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && scene === 'play') pauseGame('away'); });
+
+// ---- Audio: sound off by default; M or the button turns it on ----------------------------
+let audio = null, muted = tune.start_muted === 1;
+function startAudio() {
+  if (!audio) {
+    const ac = window.GAME_AUDIO || new (window.AudioContext || window.webkitAudioContext)();
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination); audio = { ac, out };
+  }
+  if (audio.ac.state === 'suspended') audio.ac.resume();
+}
+function setMuted(m) { muted = m; if (audio) audio.out.gain.value = m ? 0 : tune.volume; }
+addEventListener('tune', () => setMuted(muted));
+function tone(freq, dur, type = 'square', vol = 0.3, delay = 0) {
+  if (!audio || muted) return;
+  const t = audio.ac.currentTime + delay, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur);
+}
+const sfx = {
+  caught() { tone(660, 0.09, 'square', 0.2); tone(990, 0.14, 'square', 0.2, 0.08); },
+  wrong() { tone(140, 0.3, 'sawtooth', 0.25); },
+  escape() { tone(500, 0.12, 'triangle', 0.25); tone(330, 0.12, 'triangle', 0.25, 0.1); tone(220, 0.2, 'triangle', 0.25, 0.2); },
+  level() { tone(523, 0.08, 'square', 0.15); tone(659, 0.08, 'square', 0.15, 0.08); tone(784, 0.12, 'square', 0.15, 0.16); },
+  steal() { tone(880, 0.05, 'sine', 0.08); },
+};
+
+// ---- Layout ------------------------------------------------------------------------------
+const CW = 344, CH = 430;            // one camera view
+// The NVR picked at the start sets the wall: 4 channels (2x2), 8 (3x3, one slot empty) or 16 (4x4).
+// Every camera view is drawn at CW x CH and scaled by its cell's k, so the game logic never changes.
+const NVR = { 4: { cols: 2, rows: 2, label: '4채널 NVR', diff: '쉬움' }, 8: { cols: 3, rows: 3, label: '8채널 NVR', diff: '보통' }, 16: { cols: 4, rows: 4, label: '16채널 NVR', diff: '어려움' } };
+const CAMS = [ // name and fixture type of each channel, in order
+  ['계산대', 'counter'], ['진열대', 'shelves'], ['냉장고', 'fridge'], ['입구', 'entrance'],
+  ['과자 코너', 'shelves'], ['라면 코너', 'shelves'], ['음료 냉장', 'fridge'], ['후문', 'entrance'],
+  ['계산대 2', 'counter'], ['생활용품', 'shelves'], ['주류 냉장', 'fridge'], ['창고 입구', 'entrance'],
+  ['카운터 뒤', 'counter'], ['잡화', 'shelves'], ['아이스크림', 'fridge'], ['주차장 쪽', 'entrance'],
+];
+const GRID = { x: 12, y: 150, w: 696, h: 872, gap: 8 };
+function makeCells(n) {
+  const { cols, rows } = NVR[n], g = GRID.gap;
+  const w = (GRID.w - g * (cols - 1)) / cols, k = w / CW, h = CH * k;
+  const top = GRID.y + (GRID.h - (rows * h + g * (rows - 1))) / 2;
+  const cells = [];
+  for (let i = 0; i < cols * rows; i++) {
+    const x = GRID.x + (i % cols) * (w + g), y = top + Math.floor(i / cols) * (h + g);
+    const ch = String(i + 1).padStart(2, '0');
+    if (i < n) cells.push({ i, x, y, w, h, k, zone: CAMS[i][1], name: n === 4 ? `CAM ${ch}  ${CAMS[i][0]}` : `CAM ${ch}` });
+    else cells.push({ i, x, y, w, h, k, empty: true, name: `CAM ${ch}` });
+  }
+  return cells;
+}
+let nvr = 4;
+try { nvr = Number(localStorage.getItem('cts_nvr')) || 4; } catch (e) { nvr = 4; }
+if (!NVR[nvr]) nvr = 4;
+let WALL = makeCells(nvr);                       // every slot, empty ones too
+let CELLS = WALL.filter(c => !c.empty);          // the live cameras
+function setNvr(n) {
+  nvr = n; WALL = makeCells(n); CELLS = WALL.filter(c => !c.empty);
+  best = bestOf(n);
+  try { localStorage.setItem('cts_nvr', String(n)); } catch (e) { /* private mode */ }
+}
+const FLOOR_TOP = 250, FLOOR_SPAN = 140;   // feet stand between y=250 and y=390 in a view
+const floorY = d => FLOOR_TOP + d * FLOOR_SPAN;
+const depthScale = d => 0.78 + d * 0.32;
+const BUTTONS = {
+  reconnect: { x: 20, y: 1150, w: 300, h: 96, label: () => '재연결 시뮬레이션' },
+  sound: { x: 336, y: 1150, w: 176, h: 96, label: () => muted ? '소리 켜기' : '소리 끄기' },
+  pause: { x: 528, y: 1150, w: 172, h: 96, label: () => '일시정지' },
+};
+const inBox = (p, b) => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
+
+// Each zone's fixtures: slots of goods a hand can reach. x is the slot centre, y its shelf.
+const ZONES = {
+  counter: { slots: [60, 95, 130, 165].map(x => ({ x, y: 196 })) },
+  shelves: { slots: [40, 72, 104, 136, 208, 240, 272, 304].map((x, i) => ({ x, y: i % 2 ? 150 : 196 })) },
+  fridge: { slots: [48, 84, 120, 156, 196, 232, 268, 304].map((x, i) => ({ x, y: i % 2 ? 132 : 190 })) },
+  entrance: { slots: [196, 226, 256, 286].map(x => ({ x, y: 188 })) },
+};
+const BRAND = '#ff6b00'; // Keeper orange, from the logo
+const LOGO = new Image(); if (window.KEEPER_LOGO) LOGO.src = window.KEEPER_LOGO;
+function drawLogo(x, y, w, r = 10) { // the Keeper logo, rounded; nothing until it has loaded
+  if (!LOGO.complete || !LOGO.naturalWidth) return;
+  const h = w * LOGO.naturalHeight / LOGO.naturalWidth;
+  ctx.save(); rrect(x, y, w, h, r); ctx.clip(); ctx.drawImage(LOGO, x, y, w, h); ctx.restore();
+}
+const GOODS = ['#e2503c', '#f2b134', '#3aa56b', '#3c7fd6', '#b65cc9', '#ef7f3a'];
+
+// ---- People --------------------------------------------------------------------------
+// Six outfits shared by shoppers and thieves: a thief is told by what they DO, not what they wear.
+const OUTFITS = ['shopper', 'worker', 'elder', 'hoodie', 'cap', 'trench'];
+const OUTFIT_NAMES = { shopper: '장보는 손님', worker: '회사원', elder: '어르신', hoodie: '후드 청년', cap: '모자 학생', trench: '코트 신사' };
+const THIEF_NAMES = { normal: '보통 도둑', quick: '날쌘 손', pro: '능숙한 도둑' };
+const SKIN = ['#f1c9a5', '#e0ac85', '#c68863', '#f5d6bd'];
+
+let nextId = 1, lastOutfit = '';
+function makePerson(cam, thief, kind) {
+  const dir = rng() < 0.5 ? 1 : -1;
+  const p = {
+    id: nextId++, cam, thief, kind, outfit: (lastOutfit = pick(OUTFITS.filter(o => o !== lastOutfit))),
+    skin: pick(SKIN), tint: rng(),
+    x: dir > 0 ? -30 : CW + 30, d: 0.1 + rng() * 0.85, dir, face: dir,
+    state: 'enter', timer: 0, anim: rng() * 10, visits: 0,
+    spotX: 40 + rng() * (CW - 80), slot: null, loot: null, glanced: false, mark: 0,
+    slowMul: 1,
+  };
+  return p;
+}
+
+// ---- Scenes --------------------------------------------------------------------------
+let scene, state;
+function bestOf(n) { // each NVR keeps its own best score
+  try { return Number(localStorage.getItem('cts_best_' + n)) || (n === 4 ? Number(localStorage.getItem('cts_best')) || 0 : 0); } catch (e) { return 0; }
+}
+let best = bestOf(nvr);
+function reset() {
+  seed = Number(params.get('seed')) || CONFIG.seed;
+  nextId = 1; lastOutfit = '';
+  state = {
+    t: 0, score: 0, gained: '', lives: tune.lives, level: 1, combo: 0, caught: 0,
+    people: [], pops: [], flashes: CELLS.map(() => 0), flashColor: CELLS.map(() => '#f39c2b'),
+    stock: CELLS.map(c => ZONES[c.zone].slots.map((_, i) => ({ c: GOODS[(i + c.i) % GOODS.length], gone: 0 }))),
+    shopTimers: CELLS.map((_, i) => 0.5 + i * (4 / CELLS.length)), nextThief: tune.first_thief_at, thiefCount: 0, nvr,
+    banner: 0, cursor: { x: W / 2, y: 600, shown: false }, overT: 0, newBest: false, pauseReason: '',
+  };
+}
+function walkSpeed() { return tune.walk_speed * (1 + tune.speed_per_level * (state.level - 1)); }
+function nvrExtra() { return nvr === 16 ? tune.nvr16_extra_thieves : nvr === 8 ? tune.nvr8_extra_thieves : 0; }
+function nvrMul() { return nvr === 16 ? tune.nvr16_interval_mul : nvr === 8 ? tune.nvr8_interval_mul : 1; }
+function thievesMax() { return Math.min(tune.thieves_max_cap + nvrExtra(), tune.thieves_max_base + nvrExtra() + state.level - 1); }
+function thiefInterval() { return Math.max(tune.thief_interval_min, tune.thief_interval * nvrMul() * Math.pow(tune.thief_interval_mul, state.level - 1)); }
+function shoppersTarget() { return Math.min(tune.shoppers_max, Math.floor(tune.shoppers_base + (state.level - 1) * tune.shoppers_per_level)); }
+
+function nearestSlot(p) {
+  const z = CELLS[p.cam].zone, st = state.stock[p.cam];
+  let bi = -1, bd = 1e9;
+  ZONES[z].slots.forEach((s, i) => { const dd = Math.abs(s.x - p.x); if (!st[i].gone && dd < bd) { bd = dd; bi = i; } });
+  return bi;
+}
+function pop(cam, x, y, s, c, size = 30) {
+  const cell = CELLS[cam];
+  state.pops.push({ x: cell.x + x * cell.k, y: cell.y + y * cell.k, s, c, t: 0, size });
+}
+function loseLife(cam, why) {
+  state.lives -= 1; state.combo = 0;
+  state.flashes[cam] = 0.8; state.flashColor[cam] = '#e2322b';
+  events.push({ type: 'life', why, lives: state.lives });
+  if (state.lives <= 0) endRun();
+}
+function endRun() {
+  state.newBest = state.score > best;
+  if (state.newBest) { best = state.score; try { localStorage.setItem('cts_best_' + nvr, String(best)); } catch (e) { /* private mode */ } }
+  state.gained = state.newBest ? '최고 점수 갱신!' : '영업 종료';
+  state.overT = 0; scene = 'over'; events.push({ type: 'over', score: state.score });
+}
+function pauseGame(reason) { state.pauseReason = reason; scene = 'pause'; }
+
+function spawnThief() {
+  const first = state.thiefCount === 0;
+  const n = CELLS.length;
+  let cam = first ? 1 : Math.floor(rng() * n);
+  if (!first && cam === state.lastThiefCam) cam = (cam + 1 + Math.floor(rng() * (n - 1))) % n; // a new screen each time
+  state.lastThiefCam = cam;
+  const kinds = ['normal'];
+  if (state.level >= tune.quick_from_level) kinds.push('quick');
+  if (state.level >= tune.pro_from_level) kinds.push('pro', 'pro');
+  const p = makePerson(cam, true, first ? 'normal' : pick(kinds));
+  if (first) { p.slowMul = tune.first_thief_slow; p.d = 0.55; p.spotX = 150; }
+  state.people.push(p); state.thiefCount++;
+}
+
+function updatePerson(p, dt) {
+  const sp = walkSpeed() * p.slowMul;
+  p.anim += dt; p.timer -= dt; if (p.mark > 0) p.mark -= dt;
+  const walkTo = (tx, mul = 1) => {
+    const dx = tx - p.x; p.dir = Math.sign(dx) || p.dir; p.face = p.dir;
+    const m = sp * mul * dt; if (Math.abs(dx) <= m) { p.x = tx; return true; } p.x += Math.sign(dx) * m; return false;
+  };
+  switch (p.state) {
+    case 'enter':
+      if (walkTo(p.spotX)) {
+        if (p.thief) { p.state = 'look'; p.timer = tune[p.kind + '_look'] / p.slowMul; }
+        else {
+          p.state = 'browse'; p.timer = tune.shopper_browse + rng() * 2;
+          p.glanced = state.level >= tune.glance_from_level && rng() < tune.glance_chance;
+        }
+        p.face = rng() < 0.5 ? 1 : -1;
+      }
+      break;
+    case 'browse':
+      if (p.glanced && p.timer < 1.6 && p.timer > 0.6) p.face = Math.floor(p.anim / 0.3) % 2 ? 1 : -1;
+      if (p.timer <= 0) {
+        p.visits++;
+        if (p.visits < 2 && rng() < 0.5) { p.state = 'enter'; p.spotX = 40 + rng() * (CW - 80); }
+        else { p.state = 'leave'; p.exitX = rng() < 0.5 ? -40 : CW + 40; }
+      }
+      break;
+    case 'look': // the signal: head turns left and right
+      p.face = Math.floor(p.anim / 0.32) % 2 ? 1 : -1;
+      if (p.timer <= 0) {
+        const si = nearestSlot(p);
+        p.slot = si; p.state = 'steal'; p.timer = tune[p.kind + '_steal'] / p.slowMul;
+        if (si >= 0) p.face = Math.sign(ZONES[CELLS[p.cam].zone].slots[si].x - p.x) || 1;
+      }
+      break;
+    case 'steal':
+      if (p.timer <= 0) {
+        const st = state.stock[p.cam];
+        if (p.slot >= 0) { st[p.slot].gone = 6; p.loot = st[p.slot].c; } else p.loot = pick(GOODS);
+        if (p.kind !== 'pro') { state.flashes[p.cam] = 0.6; state.flashColor[p.cam] = '#f39c2b'; }
+        sfx.steal();
+        p.state = 'flee'; p.exitX = p.x < CW / 2 ? -40 : CW + 40;
+        events.push({ type: 'steal', id: p.id, kind: p.kind });
+      }
+      break;
+    case 'flee':
+      if (walkTo(p.exitX, tune[p.kind + '_flee'])) {
+        p.state = 'gone'; pop(p.cam, CW / 2, 120, '놓쳤어요!', '#ff5a4f', 34); sfx.escape(); loseLife(p.cam, 'escape');
+      }
+      break;
+    case 'leave':
+      if (walkTo(p.exitX)) p.state = 'gone';
+      break;
+    case 'wronged':
+      if (p.timer <= 0) { p.state = 'leave'; p.exitX = p.x < CW / 2 ? -40 : CW + 40; }
+      break;
+    case 'caught':
+      if (p.timer <= 0) p.state = 'gone';
+      break;
+  }
+}
+
+function personBox(p) { // in the view's own coordinates; the pad is screen pixels, so small views stay tappable
+  const s = depthScale(p.d), fy = floorY(p.d), pad = tune.hit_pad / CELLS[p.cam].k;
+  return { x: p.x - 24 * s - pad, y: fy - 128 * s - pad, w: 48 * s + pad * 2, h: 128 * s + pad * 2, cx: p.x, cy: fy - 64 * s };
+}
+function tapAt(pt) {
+  const cam = CELLS.findIndex(c => pt.x >= c.x && pt.x <= c.x + c.w && pt.y >= c.y && pt.y <= c.y + c.h);
+  if (cam < 0) return;
+  const cell = CELLS[cam], lp = { x: (pt.x - cell.x) / cell.k, y: (pt.y - cell.y) / cell.k };
+  let bestP = null, bd = 1e9;
+  for (const p of state.people) {
+    if (p.cam !== cam || p.state === 'gone' || p.state === 'caught' || p.state === 'wronged') continue;
+    const b = personBox(p);
+    if (!inBox(lp, b)) continue;
+    const dd = Math.hypot(lp.x - b.cx, lp.y - b.cy);
+    if (dd < bd) { bd = dd; bestP = p; }
+  }
+  if (!bestP) { state.pops.push({ x: pt.x, y: pt.y, s: '', c: '#fff', t: 0, ring: true }); return; }
+  const p = bestP, fy = floorY(p.d) - 140 * depthScale(p.d);
+  if (p.thief) {
+    const red = p.state === 'steal' || p.state === 'flee';
+    const mult = Math.min(tune.combo_max, 1 + state.combo * tune.combo_step);
+    const pts = Math.round((red ? tune.catch_points : tune.early_points) * (red ? mult : 1));
+    state.score += pts; state.caught++;
+    if (red) state.combo++;
+    p.state = 'caught'; p.timer = 1.0;
+    pop(cam, p.x, fy, red ? `잡았다! +${pts}` : `미리 잡았다 +${pts}`, red ? '#ffd23f' : '#ffffff', 30);
+    if (red && state.combo >= 2) pop(cam, p.x, fy - 34, `연속 x${Math.min(tune.combo_max, 1 + state.combo * tune.combo_step).toFixed(2).replace(/0$/, '')}`, '#ffb347', 24);
+    sfx.caught(); events.push({ type: 'caught', id: p.id, red, pts });
+  } else {
+    p.state = 'wronged'; p.timer = 1.2; p.mark = 1.2;
+    pop(cam, p.x, fy, '억울해요!', '#ff5a4f', 30);
+    sfx.wrong(); loseLife(cam, 'wrong');
+  }
+}
+
+function updatePlay(dt) {
+  state.t += dt;
+  // level
+  const lvl = 1 + Math.floor(state.t / tune.level_time);
+  if (lvl > state.level) { state.level = lvl; state.banner = 1.6; sfx.level(); events.push({ type: 'level', level: lvl }); }
+  if (state.banner > 0) state.banner -= dt;
+  // keyboard crosshair
+  const c = state.cursor, cs = tune.cursor_speed * dt;
+  const mx = (down.has('ArrowRight') ? 1 : 0) - (down.has('ArrowLeft') ? 1 : 0);
+  const my = (down.has('ArrowDown') ? 1 : 0) - (down.has('ArrowUp') ? 1 : 0);
+  if (mx || my) { c.shown = true; c.x = Math.max(12, Math.min(W - 12, c.x + mx * cs)); c.y = Math.max(150, Math.min(1022, c.y + my * cs)); }
+  if (pressed('Space') || pressed('Enter')) { c.shown = true; tapAt({ x: c.x, y: c.y }); }
+  // taps
+  while (taps.length) {
+    const t = taps.shift();
+    if (inBox(t, BUTTONS.reconnect)) { pauseGame('reconnect'); return; }
+    if (inBox(t, BUTTONS.sound)) { setMuted(!muted); continue; }
+    if (inBox(t, BUTTONS.pause)) { pauseGame('pause'); return; }
+    tapAt(t);
+    if (scene !== 'play') return;
+  }
+  // spawns
+  state.shopTimers.forEach((tm, cam) => {
+    state.shopTimers[cam] -= dt;
+    const n = state.people.filter(p => p.cam === cam && !p.thief && p.state !== 'gone').length;
+    if (state.shopTimers[cam] <= 0 && n < shoppersTarget()) {
+      state.people.push(makePerson(cam, false, 'shopper')); state.shopTimers[cam] = 1.5 + rng() * 2.5;
+    }
+  });
+  const active = state.people.filter(p => p.thief && ['enter', 'look', 'steal', 'flee'].includes(p.state)).length;
+  if (state.t >= state.nextThief && active < thievesMax()) {
+    spawnThief(); state.nextThief = state.t + thiefInterval() * (0.75 + rng() * 0.5);
+  }
+  // people, stock, effects
+  for (const p of state.people) { updatePerson(p, dt); if (scene !== 'play') return; }
+  state.people = state.people.filter(p => p.state !== 'gone');
+  for (const st of state.stock) for (const s of st) if (s.gone > 0) s.gone = Math.max(0, s.gone - dt);
+  state.flashes = state.flashes.map(f => Math.max(0, f - dt));
+  state.pops.forEach(p => p.t += dt); state.pops = state.pops.filter(p => p.t < 1.1);
+}
+
+// ---- Drawing: the store ------------------------------------------------------------------
+function drawGood(x, y, c, kind) { // one item on a shelf: box, bottle or snack bag
+  ctx.fillStyle = c;
+  if (kind === 0) { ctx.fillRect(x - 9, y - 22, 18, 22); ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.fillRect(x - 6, y - 17, 12, 4); }
+  else if (kind === 1) { rrect(x - 6, y - 24, 12, 24, 4); ctx.fill(); ctx.fillRect(x - 3, y - 30, 6, 7); ctx.fillStyle = 'rgba(255,255,255,.5)'; ctx.fillRect(x - 4, y - 16, 8, 5); }
+  else { ctx.beginPath(); ctx.moveTo(x - 10, y); ctx.lineTo(x - 8, y - 22); ctx.lineTo(x + 8, y - 22); ctx.lineTo(x + 10, y); ctx.closePath(); ctx.fill(); ctx.fillStyle = 'rgba(0,0,0,.18)'; ctx.fillRect(x - 8, y - 22, 16, 3); }
+}
+function drawStock(cell) {
+  const zone = cell.zone, st = state.stock[cell.i];
+  ZONES[zone].slots.forEach((s, i) => {
+    if (st[i].gone > 0) { ctx.fillStyle = 'rgba(0,0,0,.12)'; ctx.fillRect(s.x - 10, s.y - 22, 20, 22); return; }
+    drawGood(s.x, s.y, st[i].c, zone === 'fridge' ? 1 : (i % 3));
+  });
+}
+function drawRoom(cell) {
+  // wall and floor, warm shop light
+  const g = ctx.createLinearGradient(0, 0, 0, FLOOR_TOP - 20);
+  g.addColorStop(0, '#f6e7c8'); g.addColorStop(1, '#ead3a8');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, CW, FLOOR_TOP - 20);
+  ctx.fillStyle = '#cdb28a'; ctx.fillRect(0, FLOOR_TOP - 20, CW, CH);
+  ctx.strokeStyle = 'rgba(120,90,55,.25)'; ctx.lineWidth = 1;
+  for (let y = FLOOR_TOP - 20; y < CH; y += 36) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(CW, y); ctx.stroke(); }
+  for (let i = -6; i < 14; i++) { ctx.beginPath(); ctx.moveTo(CW / 2 + i * 44, FLOOR_TOP - 20); ctx.lineTo(CW / 2 + i * 80, CH); ctx.stroke(); }
+  ctx.fillStyle = '#b8966a'; ctx.fillRect(0, FLOOR_TOP - 24, CW, 6); // skirting
+  // ceiling light
+  ctx.fillStyle = '#fffbe9'; ctx.fillRect(CW / 2 - 60, 0, 120, 8);
+  const zone = cell.zone;
+  if (zone === 'counter') {
+    ctx.fillStyle = '#8a5a3c'; ctx.fillRect(40, 198, 150, 10); ctx.fillRect(40, 150, 6, 50); ctx.fillRect(184, 150, 6, 50);
+    ctx.fillStyle = '#a66f49'; ctx.fillRect(40, 150, 150, 6);
+    drawStock(cell);
+    // counter desk with register
+    ctx.fillStyle = '#6f4a33'; ctx.fillRect(220, 150, 124, 90);
+    ctx.fillStyle = '#86593d'; ctx.fillRect(214, 142, 130, 12);
+    ctx.fillStyle = '#3d4655'; rrect(250, 108, 58, 36, 4); ctx.fill();
+    ctx.fillStyle = BRAND; ctx.fillRect(258, 114, 42, 14);
+    ctx.fillStyle = '#2c3440'; ctx.fillRect(262, 132, 34, 8);
+    ctx.fillStyle = '#c84b3a'; ctx.fillRect(40, 40, 120, 34); if (cell.k > 0.9) text('계산', 100, 57, 22, '#fff', 'center', '700');
+  } else if (zone === 'shelves') {
+    for (const sx of [20, 188]) {
+      ctx.fillStyle = '#e8e8ea'; ctx.fillRect(sx, 60, 136, 150);
+      ctx.fillStyle = '#9aa1ad'; ctx.fillRect(sx, 60, 6, 150); ctx.fillRect(sx + 130, 60, 6, 150);
+      for (const y of [104, 152, 198]) ctx.fillRect(sx, y, 136, 6);
+      ctx.fillStyle = '#d6d9de'; ctx.fillRect(sx + 6, 70, 124, 30);
+    }
+    drawStock(cell);
+  } else if (zone === 'fridge') {
+    for (const fx of [24, 176]) {
+      ctx.fillStyle = '#c9d6e2'; ctx.fillRect(fx, 36, 148, 178);
+      ctx.fillStyle = '#e9f4fb'; ctx.fillRect(fx + 8, 46, 132, 160);
+      ctx.fillStyle = '#b3c3d2'; for (const y of [134, 192]) ctx.fillRect(fx + 8, y, 132, 5);
+      ctx.fillStyle = '#6b7c8c'; ctx.fillRect(fx + 72, 46, 4, 160);
+    }
+    drawStock(cell);
+    ctx.fillStyle = 'rgba(255,255,255,.28)'; ctx.beginPath(); ctx.moveTo(40, 46); ctx.lineTo(80, 46); ctx.lineTo(40, 140); ctx.closePath(); ctx.fill();
+  } else {
+    // glass door with frame, the way out
+    ctx.fillStyle = '#5c6b7a'; ctx.fillRect(18, 40, 130, 196);
+    ctx.fillStyle = '#bfe0f2'; ctx.fillRect(28, 50, 52, 186); ctx.fillRect(86, 50, 52, 186);
+    ctx.fillStyle = 'rgba(255,255,255,.45)'; ctx.beginPath(); ctx.moveTo(32, 54); ctx.lineTo(56, 54); ctx.lineTo(32, 110); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#2f3a46'; ctx.fillRect(74, 120, 4, 30); ctx.fillRect(88, 120, 4, 30);
+    drawLogo(92, 70, 42, 4); // a Keeper sticker on the door
+    // magazine rack
+    ctx.fillStyle = '#7b5137'; ctx.fillRect(182, 130, 124, 8); ctx.fillRect(182, 188, 124, 8); ctx.fillRect(182, 120, 6, 110); ctx.fillRect(300, 120, 6, 110);
+    drawStock(cell);
+    // security gate posts
+    ctx.fillStyle = '#9aa1ad'; ctx.fillRect(14, 236, 8, 26); ctx.fillRect(150, 236, 8, 26);
+  }
+}
+
+// ---- Drawing: a person (every figure drawn; outfits differ in outline) ---------------------
+function shade(hex, k) {
+  const n = parseInt(hex.slice(1), 16); let r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  r = Math.round(Math.min(255, r * k)); g = Math.round(Math.min(255, g * k)); b = Math.round(Math.min(255, b * k));
+  return `rgb(${r},${g},${b})`;
+}
+const OUTFIT_COLORS = {
+  shopper: ['#e46d6d', '#e7a23b', '#5fa86b'], worker: ['#2f3d63', '#4a4f5a', '#5a4a3a'],
+  elder: ['#8c6d9e', '#7a8f6d', '#a0785a'], hoodie: ['#6a7180', '#3c7fd6', '#8a3b3b'],
+  cap: ['#2e8a63', '#c65b2a', '#3a5bb5'], trench: ['#c7a978', '#8a7a62', '#5d6a7a'],
+};
+// pose: { walk: phase or null, look: bool, reach: 0..1, pocket: color|null, cuffed: bool, angry: bool }
+function drawPerson(o, x, fy, s, face, pose) {
+  const col = OUTFIT_COLORS[o.outfit][Math.floor(o.tint * 3) % 3];
+  const dark = shade(col, 0.72), skin = o.skin, pants = o.outfit === 'shopper' ? '#3b4a6b' : o.outfit === 'worker' ? '#252c40' : '#3a3a44';
+  ctx.save(); ctx.translate(x, fy); ctx.scale(s * face, s);
+  // shadow
+  ctx.fillStyle = 'rgba(60,40,20,.22)'; ctx.beginPath(); ctx.ellipse(0, 0, 20, 5, 0, 0, Math.PI * 2); ctx.fill();
+  const sw = pose.walk == null ? 0 : Math.sin(pose.walk * 9) * 7;
+  const hunch = o.outfit === 'elder' ? 6 : 0;
+  // legs
+  ctx.fillStyle = pants;
+  rrect(-9 + sw * 0.5, -46, 8, 46, 3); ctx.fill();
+  rrect(1 - sw * 0.5, -46, 8, 46, 3); ctx.fill();
+  ctx.fillStyle = o.outfit === 'cap' ? '#f4f4f4' : '#2a2320';
+  rrect(-11 + sw * 0.5, -5, 12, 6, 2); ctx.fill(); rrect(-1 - sw * 0.5, -5, 12, 6, 2); ctx.fill();
+  // body by outfit
+  ctx.fillStyle = col;
+  const top = -98 + hunch;
+  if (o.outfit === 'trench') {            // long coat with flared hem
+    ctx.beginPath(); ctx.moveTo(-14, top); ctx.lineTo(14, top); ctx.lineTo(19, -24); ctx.lineTo(-19, -24); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = dark; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, top + 4); ctx.lineTo(2, -24); ctx.stroke();
+    ctx.fillStyle = dark; ctx.fillRect(-15, -62, 30, 4); // belt
+  } else if (o.outfit === 'shopper') {     // tunic, wider skirt
+    ctx.beginPath(); ctx.moveTo(-12, top); ctx.lineTo(12, top); ctx.lineTo(17, -40); ctx.lineTo(-17, -40); ctx.closePath(); ctx.fill();
+  } else if (o.outfit === 'worker') {      // suit with tie
+    rrect(-13, top, 26, 56, 4); ctx.fill();
+    ctx.fillStyle = '#f4f4f4'; ctx.beginPath(); ctx.moveTo(-5, top); ctx.lineTo(5, top); ctx.lineTo(0, top + 14); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#c0392b'; ctx.beginPath(); ctx.moveTo(-2, top + 4); ctx.lineTo(2, top + 4); ctx.lineTo(3, top + 26); ctx.lineTo(0, top + 30); ctx.lineTo(-3, top + 26); ctx.closePath(); ctx.fill();
+  } else if (o.outfit === 'elder') {       // cardigan, buttons
+    rrect(-14, top, 28, 56, 7); ctx.fill();
+    ctx.fillStyle = dark; for (let i = 0; i < 3; i++) ctx.fillRect(-1, top + 12 + i * 12, 3, 3);
+  } else if (o.outfit === 'hoodie') {      // hoodie with pocket pouch
+    rrect(-15, top, 30, 58, 9); ctx.fill();
+    ctx.fillStyle = dark; rrect(-10, top + 34, 20, 12, 4); ctx.fill();
+  } else {                                 // track jacket with stripe, slim
+    rrect(-12, top, 24, 54, 5); ctx.fill();
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(-12, top + 18, 24, 4);
+  }
+  // loot poking out of a pocket: the evidence
+  if (pose.pocket) { ctx.fillStyle = pose.pocket; ctx.fillRect(6, -58, 9, 12); ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.fillRect(7, -56, 7, 3); }
+  // arms
+  ctx.fillStyle = dark;
+  const back = -sw * 0.8;
+  rrect(-4 + back * 0.2, top + 6, 8, 42, 4); ctx.fill(); // far arm
+  ctx.save(); ctx.translate(2, top + 8);
+  const reach = pose.reach || 0;
+  ctx.rotate(pose.cuffed ? 0.9 : (-reach * 1.9 + (pose.walk == null ? 0 : sw * 0.04)));
+  ctx.fillStyle = col; rrect(-4, 0, 9, 40, 4); ctx.fill();
+  ctx.fillStyle = skin; ctx.beginPath(); ctx.arc(0.5, 42, 5, 0, Math.PI * 2); ctx.fill();
+  if (pose.holding) { ctx.fillStyle = pose.holding; ctx.fillRect(-5, 40, 11, 13); }
+  ctx.restore();
+  // props
+  if (o.outfit === 'shopper' && !pose.cuffed) { // basket with goods in front
+    ctx.strokeStyle = '#7b5137'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.arc(14, -52, 9, Math.PI, 0); ctx.stroke();
+    ctx.fillStyle = '#b98252'; rrect(4, -52, 22, 14, 3); ctx.fill();
+    ctx.fillStyle = '#3aa56b'; ctx.fillRect(8, -57, 5, 6); ctx.fillStyle = '#e2503c'; ctx.fillRect(15, -58, 6, 7);
+  }
+  if (o.outfit === 'worker' && !pose.cuffed) { ctx.fillStyle = '#3d2b1f'; rrect(-24, -54, 14, 20, 2); ctx.fill(); ctx.fillRect(-20, -58, 6, 4); }
+  if (o.outfit === 'elder' && !pose.cuffed) { ctx.strokeStyle = '#6b4a2e'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(18, -52); ctx.lineTo(22, 0); ctx.moveTo(18, -52); ctx.quadraticCurveTo(12, -58, 10, -52); ctx.stroke(); }
+  // neck and head
+  const hy = top - 16;
+  ctx.fillStyle = skin; ctx.fillRect(-4, top - 6, 8, 8);
+  ctx.beginPath(); ctx.ellipse(1, hy, 13, 15, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#2a2320'; ctx.beginPath(); ctx.arc(7, hy - 2, 1.8, 0, Math.PI * 2); ctx.fill(); // eye
+  ctx.fillStyle = shade(skin, 0.85); ctx.beginPath(); ctx.moveTo(13, hy); ctx.lineTo(17, hy + 4); ctx.lineTo(13, hy + 6); ctx.fill(); // nose
+  // hair and hats
+  const hair = o.outfit === 'elder' ? '#d8d8d8' : o.tint > 0.6 ? '#5a3a24' : '#231c18';
+  if (o.outfit === 'hoodie') {
+    ctx.fillStyle = col; ctx.beginPath(); ctx.ellipse(-1, hy - 2, 16, 18, 0, Math.PI * 0.55, Math.PI * 2.25); ctx.fill();
+    ctx.fillStyle = skin; ctx.beginPath(); ctx.ellipse(5, hy + 1, 9, 11, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#2a2320'; ctx.beginPath(); ctx.arc(8, hy - 1, 1.8, 0, Math.PI * 2); ctx.fill();
+  } else if (o.outfit === 'cap') {
+    ctx.fillStyle = hair; ctx.beginPath(); ctx.ellipse(-2, hy - 2, 13, 12, 0, Math.PI * 0.7, Math.PI * 1.9); ctx.fill();
+    ctx.fillStyle = dark; ctx.beginPath(); ctx.ellipse(0, hy - 9, 14, 8, 0, Math.PI, 0); ctx.fill(); ctx.fillRect(8, hy - 10, 14, 4); // brim
+  } else if (o.outfit === 'trench') {
+    ctx.fillStyle = hair; ctx.beginPath(); ctx.ellipse(-3, hy, 11, 12, 0, Math.PI * 0.6, Math.PI * 1.5); ctx.fill();
+    ctx.fillStyle = '#4b3a2a'; ctx.fillRect(-18, hy - 11, 38, 4); rrect(-11, hy - 25, 24, 16, 5); ctx.fill(); // fedora
+    ctx.fillStyle = '#2a2320'; ctx.fillRect(-11, hy - 13, 24, 3);
+  } else if (o.outfit === 'shopper') {
+    ctx.fillStyle = hair; ctx.beginPath(); ctx.ellipse(-2, hy - 5, 14, 12, 0, Math.PI * 0.85, Math.PI * 2.05); ctx.fill();
+    ctx.beginPath(); ctx.arc(-11, hy - 13, 7, 0, Math.PI * 2); ctx.fill(); // bun
+  } else if (o.outfit === 'worker') {
+    ctx.fillStyle = hair; ctx.beginPath(); ctx.ellipse(-1, hy - 6, 14, 10, 0, Math.PI * 0.9, Math.PI * 2.02); ctx.fill();
+    ctx.fillStyle = '#1b1b1b'; ctx.fillRect(4, hy - 4, 10, 2); // glasses bar
+  } else {
+    ctx.fillStyle = hair; ctx.beginPath(); ctx.ellipse(-2, hy - 5, 14, 11, 0, Math.PI * 0.8, Math.PI * 2.05); ctx.fill();
+  }
+  if (pose.angry) { ctx.strokeStyle = '#e2322b'; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(12, hy - 26); ctx.lineTo(18, hy - 20); ctx.moveTo(18, hy - 26); ctx.lineTo(12, hy - 20); ctx.stroke(); }
+  if (pose.cuffed) { // handcuffs on the wrists
+    ctx.strokeStyle = '#c9ced6'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(-4, -48, 5, 0, Math.PI * 2); ctx.stroke(); ctx.beginPath(); ctx.arc(8, -48, 5, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(1, -48); ctx.lineTo(3, -48); ctx.stroke();
+  }
+  ctx.restore();
+  // signal mark above the head (not mirrored)
+  if (pose.look) {
+    const by = fy + (hy - 30) * s;
+    ctx.fillStyle = '#fff'; rrect(x - 13, by - 14, 26, 26, 8); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(x - 4, by + 11); ctx.lineTo(x + 2, by + 18); ctx.lineTo(x + 4, by + 11); ctx.fill();
+    text('?', x, by, 22, '#e2322b', 'center', '800');
+  }
+}
+function poseOf(p) {
+  const walking = ['enter', 'leave', 'flee'].includes(p.state);
+  const pose = { walk: walking ? p.anim * (p.state === 'flee' ? 1.6 : 1) : null };
+  if (p.thief && p.state === 'look' && p.kind === 'normal') pose.look = true;
+  if (p.state === 'steal') { const k = 1 - Math.max(0, p.timer) / (tune[p.kind + '_steal'] / p.slowMul); pose.reach = k < 0.5 ? k * 2 : (1 - k) * 2; if (k > 0.5) pose.holding = '#f2b134'; }
+  if (p.loot && p.state !== 'caught') pose.pocket = p.loot;
+  if (p.state === 'caught') { pose.cuffed = true; pose.pocket = p.loot; }
+  if (p.state === 'wronged') pose.angry = true;
+  return pose;
+}
+
+// ---- Drawing: the monitor wall ------------------------------------------------------------
+function clockText(t) {
+  const sec = 21 * 3600 + 30 * 60 + Math.floor(t);
+  const hh = String(Math.floor(sec / 3600) % 24).padStart(2, '0'), mm = String(Math.floor(sec / 60) % 60).padStart(2, '0'), ss = String(sec % 60).padStart(2, '0');
+  return `2026-12-10 ${hh}:${mm}:${ss}`;
+}
+function shortClock(t) { return clockText(t).slice(11); }
+function drawCell(i, live) {
+  const cell = CELLS[i], k = cell.k;
+  ctx.save(); ctx.translate(cell.x, cell.y); ctx.scale(k, k);
+  ctx.beginPath(); ctx.rect(0, 0, CW, CH); ctx.clip();
+  drawRoom(cell);
+  const ppl = state.people.filter(p => p.cam === i).sort((a, b) => a.d - b.d);
+  for (const p of ppl) drawPerson(p, p.x, floorY(p.d), depthScale(p.d), p.face, poseOf(p));
+  // CCTV look: slight blue cast, scanlines, vignette
+  ctx.fillStyle = 'rgba(40,70,110,.10)'; ctx.fillRect(0, 0, CW, CH);
+  ctx.fillStyle = 'rgba(0,0,0,.07)'; for (let y = 0; y < CH; y += 4) ctx.fillRect(0, y, CW, 1.5);
+  const v = ctx.createRadialGradient(CW / 2, CH / 2, CH * 0.3, CW / 2, CH / 2, CH * 0.75);
+  v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,.35)'); ctx.fillStyle = v; ctx.fillRect(0, 0, CW, CH);
+  ctx.restore();
+  drawOverlay(cell, live);
+  // border, flashing on a theft or a loss
+  const f = state.flashes[i];
+  ctx.lineWidth = f > 0 ? 6 : 3;
+  ctx.strokeStyle = f > 0 && Math.floor(f * 10) % 2 === 0 ? state.flashColor[i] : '#2a3550';
+  ctx.strokeRect(cell.x - 1, cell.y - 1, cell.w + 2, cell.h + 2);
+}
+function drawOverlay(cell, live) { // labels in screen pixels, so they stay readable on 8 and 16 channels
+  const big = nvr === 4, fs = big ? 21 : 20, bh = big ? 36 : 30, x = cell.x, y = cell.y;
+  ctx.font = `700 ${fs}px ${FONT}`;
+  const lw = ctx.measureText(cell.name).width + 20;
+  ctx.fillStyle = 'rgba(0,0,0,.55)'; rrect(x + 6, y + 6, lw, bh, 6); ctx.fill();
+  text(cell.name, x + 16, y + 6 + bh / 2, fs, '#ffffff', 'left', '700');
+  const on = !live || Math.floor(state.t * 2) % 2 === 0;
+  if (big) {
+    ctx.fillStyle = 'rgba(0,0,0,.55)'; rrect(x + cell.w - 92, y + 6, 84, bh, 6); ctx.fill();
+    if (on) { ctx.fillStyle = '#ff3b30'; ctx.beginPath(); ctx.arc(x + cell.w - 76, y + 24, 7, 0, Math.PI * 2); ctx.fill(); }
+    text('REC', x + cell.w - 62, y + 24, 21, '#ffffff', 'left', '700');
+    ctx.fillStyle = 'rgba(0,0,0,.55)'; rrect(x + 8, y + cell.h - 42, 238, 34, 6); ctx.fill();
+    text(clockText(state.t), x + 16, y + cell.h - 25, 21, '#e9f2ff', 'left', '600');
+  } else {
+    if (on) { ctx.fillStyle = '#ff3b30'; ctx.beginPath(); ctx.arc(x + cell.w - 16, y + 18, 6, 0, Math.PI * 2); ctx.fill(); }
+    if (nvr === 8) {
+      ctx.fillStyle = 'rgba(0,0,0,.55)'; rrect(x + 6, y + cell.h - 34, 104, 28, 6); ctx.fill();
+      text(shortClock(state.t), x + 14, y + cell.h - 20, 20, '#e9f2ff', 'left', '600');
+    }
+  }
+}
+function drawEmptySlot(c) { // the 8-channel wall's ninth tile
+  ctx.fillStyle = '#10141f'; ctx.fillRect(c.x, c.y, c.w, c.h);
+  text('NO CAMERA', c.x + c.w / 2, c.y + c.h / 2 - 14, 20, '#5d6a85', 'center', '800');
+  text(c.name, c.x + c.w / 2, c.y + c.h / 2 + 16, 20, '#45506a', 'center', '700');
+  ctx.strokeStyle = '#2a3550'; ctx.lineWidth = 3; ctx.strokeRect(c.x - 1, c.y - 1, c.w + 2, c.h + 2);
+}
+function drawBadge(x, y, on) { // a security badge: one life
+  ctx.save(); ctx.translate(x, y);
+  ctx.beginPath(); ctx.moveTo(0, -18); ctx.lineTo(15, -12); ctx.lineTo(13, 6); ctx.quadraticCurveTo(8, 16, 0, 20); ctx.quadraticCurveTo(-8, 16, -13, 6); ctx.lineTo(-15, -12); ctx.closePath();
+  ctx.fillStyle = on ? '#f2b134' : 'rgba(255,255,255,.08)'; ctx.fill();
+  ctx.strokeStyle = on ? '#fff1c4' : 'rgba(255,255,255,.3)'; ctx.lineWidth = 2; ctx.stroke();
+  if (on) { ctx.fillStyle = '#8a5a12'; ctx.beginPath(); for (let k = 0; k < 10; k++) { const a = -Math.PI / 2 + k * Math.PI / 5, r = k % 2 ? 3.5 : 8; ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r); } ctx.closePath(); ctx.fill(); }
+  ctx.restore();
+}
+function drawButton(b, hilite) {
+  ctx.fillStyle = hilite ? '#2d4170' : '#1c2742'; rrect(b.x, b.y, b.w, b.h, 16); ctx.fill();
+  ctx.strokeStyle = '#3b4d7a'; ctx.lineWidth = 2; ctx.stroke();
+  text(b.label(), b.x + b.w / 2, b.y + b.h / 2, 24, '#e9f2ff', 'center', '700');
+}
+function drawHUD() {
+  ctx.fillStyle = '#121a30'; ctx.fillRect(0, 0, W, 136);
+  ctx.fillStyle = BRAND; ctx.fillRect(0, 133, W, 3);
+  text('점수', 24, 34, 21, '#8fa3c9', 'left'); text(`${state.score}`, 24, 76, 44, '#ffffff', 'left', '800');
+  text(`최고 ${Math.max(best, state.score)}`, 24, 116, 21, '#ffd23f', 'left');
+  text(`LEVEL ${state.level}`, W / 2, 40, 26, '#ffffff', 'center', '800');
+  const mult = Math.min(tune.combo_max, 1 + state.combo * tune.combo_step);
+  if (state.combo >= 2) text(`연속 ${state.combo}회 · x${+mult.toFixed(2)}`, W / 2, 84, 22, '#ffb347');
+  else text(`${NVR[nvr].label} · 수상한 손님을 탭!`, W / 2, 84, 22, '#8fa3c9');
+  for (let i = 0; i < tune.lives; i++) drawBadge(W - 40 - i * 42, 54, i < state.lives);
+  text('배지', W - 24, 108, 21, '#8fa3c9', 'right');
+}
+function drawWall(live) {
+  clear('#0b1020');
+  drawHUD();
+  for (let i = 0; i < CELLS.length; i++) drawCell(i, live);
+  for (const c of WALL) if (c.empty) drawEmptySlot(c);
+  // pops
+  for (const p of state.pops) {
+    const a = Math.max(0, 1 - p.t / 1.1);
+    ctx.globalAlpha = a;
+    if (p.ring) { ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(p.x, p.y, 10 + p.t * 40, 0, Math.PI * 2); ctx.stroke(); }
+    else {
+      ctx.font = `800 ${p.size}px ${FONT}`; ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(0,0,0,.65)'; ctx.textAlign = 'center';
+      ctx.strokeText(p.s, Math.max(90, Math.min(W - 90, p.x)), p.y - p.t * 40); text(p.s, Math.max(90, Math.min(W - 90, p.x)), p.y - p.t * 40, p.size, p.c, 'center', '800');
+    }
+    ctx.globalAlpha = 1;
+  }
+  // level banner
+  if (state.banner > 0) {
+    ctx.globalAlpha = Math.min(1, state.banner);
+    ctx.fillStyle = 'rgba(11,16,32,.82)'; rrect(160, 540, 400, 100, 18); ctx.fill();
+    text(`LEVEL ${state.level}`, W / 2, 574, 36, '#ffd23f', 'center', '800');
+    text('손님이 늘고 손이 빨라져요', W / 2, 614, 21, '#ffffff');
+    ctx.globalAlpha = 1;
+  }
+  // bottom bar
+  ctx.fillStyle = '#121a30'; ctx.fillRect(0, 1036, W, H - 1036);
+  drawLogo(20, 1050, 132, 10);
+  text('영상이 끊긴 동안만 하는 짧은 게임', 440, 1076, 21, '#8fa3c9');
+  text('재연결되면 게임은 멈추고, 이어서 해요', 440, 1110, 21, '#8fa3c9');
+  for (const k in BUTTONS) drawButton(BUTTONS[k], false);
+  // keyboard crosshair
+  const c = state.cursor;
+  if (c.shown && live) {
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(c.x, c.y, 18, 0, Math.PI * 2); ctx.moveTo(c.x - 28, c.y); ctx.lineTo(c.x - 10, c.y); ctx.moveTo(c.x + 10, c.y); ctx.lineTo(c.x + 28, c.y);
+    ctx.moveTo(c.x, c.y - 28); ctx.lineTo(c.x, c.y - 10); ctx.moveTo(c.x, c.y + 10); ctx.lineTo(c.x, c.y + 28); ctx.stroke();
+    ctx.strokeStyle = '#e2322b'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(c.x, c.y, 18, 0, Math.PI * 2); ctx.stroke();
+  }
+}
+let vframe = 0;
+function noise(x, y, w, h, density) { // the dropped-signal static (look only, never gameplay)
+  vframe++;
+  for (let i = 0; i < density; i++) {
+    const r1 = Math.abs(Math.sin((i + 1) * 12.9898 + vframe * 78.233) * 43758.5453) % 1;
+    const r2 = Math.abs(Math.sin((i + 1) * 39.3468 + vframe * 11.135) * 24634.6345) % 1;
+    const r3 = Math.abs(Math.sin((i + 1) * 73.156 + vframe * 3.71) * 12345.678) % 1;
+    const g = Math.floor(r3 * 200 + 30);
+    ctx.fillStyle = `rgb(${g},${g},${g})`; ctx.fillRect(x + r1 * w, y + r2 * h, 3 + r3 * 14, 3);
+  }
+}
+const NVR_BTNS = [4, 8, 16].map((n, i) => ({ n, x: 110, y: 740 + i * 90, w: 500, h: 76 }));
+function drawDisconnected(title, lines) {
+  clear('#0b1020');
+  for (const c of WALL) {
+    ctx.fillStyle = '#1a1f2b'; ctx.fillRect(c.x, c.y, c.w, c.h);
+    noise(c.x, c.y, c.w, c.h, (CHEAP ? 120 : 420) * c.k * c.k);
+    ctx.font = `700 20px ${FONT}`; const lw = ctx.measureText(c.name).width + 20;
+    ctx.fillStyle = 'rgba(0,0,0,.55)'; rrect(c.x + 6, c.y + 6, lw, 30, 6); ctx.fill();
+    text(c.name, c.x + 16, c.y + 21, 20, '#ffffff', 'left', '700');
+    text(c.empty ? 'NO CAMERA' : 'NO SIGNAL', c.x + c.w / 2, c.y + c.h / 2, nvr === 4 ? 26 : 20, '#c8d0de', 'center', '800');
+    ctx.strokeStyle = '#2a3550'; ctx.lineWidth = 3; ctx.strokeRect(c.x - 1, c.y - 1, c.w + 2, c.h + 2);
+  }
+  ctx.fillStyle = 'rgba(8,12,26,.97)'; rrect(40, 280, 640, 740, 28); ctx.fill();
+  ctx.strokeStyle = '#3b4d7a'; ctx.lineWidth = 2; ctx.stroke();
+  drawLogo(W / 2 - 100, 298, 200, 14);
+  text(title, W / 2, 440, 28, '#ff8a80', 'center', '700');
+  text(TITLE, W / 2, 494, 52, '#ffffff', 'center', '800');
+  lines.forEach((l, i) => text(l, W / 2, 552 + i * 36, 21, '#c8d4ea'));
+  text('녹화기를 골라 난이도를 정하세요', W / 2, 706, 22, '#ffb27a', 'center', '700');
+  for (const b of NVR_BTNS) {
+    const sel = b.n === nvr;
+    ctx.fillStyle = sel ? BRAND : '#1c2742'; rrect(b.x, b.y, b.w, b.h, 18); ctx.fill();
+    ctx.strokeStyle = sel ? '#ffd2b0' : BRAND; ctx.lineWidth = 2; ctx.stroke();
+    text(`${NVR[b.n].label} · ${NVR[b.n].diff}`, b.x + 28, b.y + b.h / 2, 26, '#ffffff', 'left', '800');
+    const bb = bestOf(b.n);
+    text(bb ? `최고 ${bb}` : '', b.x + b.w - 24, b.y + b.h / 2, 21, sel ? '#fff1e6' : '#ffd23f', 'right', '700');
+  }
+}
+const OVER_BTNS = { again: { x: 140, y: 700, w: 440, h: 84 }, change: { x: 190, y: 796, w: 340, h: 68 } };
+const scenes = {
+  figures: { // every outfit, then each thief kind's tell
+    update(dt) { state.t += dt; },
+    draw() {
+      clear('#ead3a8');
+      text('손님 옷차림 (누구든 도둑일 수 있어요)', W / 2, 50, 26, '#2a2320', 'center', '800');
+      OUTFITS.forEach((o, i) => {
+        const x = 120 + (i % 3) * 240, y = 300 + Math.floor(i / 3) * 320;
+        drawPerson({ outfit: o, skin: SKIN[i % 4], tint: 0.1 }, x, y, 1.6, 1, {});
+        text(OUTFIT_NAMES[o], x, y + 32, 22, '#2a2320', 'center', '700');
+      });
+      text('도둑 3종류: 하는 행동이 달라요', W / 2, 760, 26, '#2a2320', 'center', '800');
+      const poses = [
+        ['normal', { look: true }, '보통 도둑: 오래 두리번 (?)'],
+        ['quick', { reach: 1, holding: '#e2503c' }, '날쌘 손: 잽싸게 집고 달아남'],
+        ['pro', { walk: 0.3, pocket: '#3c7fd6' }, '능숙한 도둑: 신호가 짧음'],
+      ];
+      poses.forEach(([k, pose, label], i) => {
+        const x = 120 + i * 240, y = 1040;
+        drawPerson({ outfit: ['hoodie', 'cap', 'trench'][i], skin: SKIN[(i + 1) % 4], tint: 0.4 }, x, y, 1.6, 1, pose);
+        text(THIEF_NAMES[k], x, y + 32, 22, '#2a2320', 'center', '800');
+        text(label.split(': ')[1], x, y + 64, 21, '#5a4a3a', 'center', '600');
+      });
+      text('잡힌 도둑 → 수갑', W / 2, 1200, 21, '#5a4a3a');
+    },
+  },
+  title: {
+    update() { // pick an NVR: tap its button, or arrows / 1-3 then Enter
+      const order = [4, 8, 16];
+      let i = order.indexOf(nvr);
+      if (pressed('ArrowDown')) i = Math.min(2, i + 1);
+      if (pressed('ArrowUp')) i = Math.max(0, i - 1);
+      ['Digit1', 'Digit2', 'Digit3'].forEach((k, j) => { if (pressed(k)) i = j; });
+      if (order[i] !== nvr) setNvr(order[i]);
+      let go = pressed('Enter') || pressed('Space');
+      while (taps.length) { const t = taps.shift(); const b = NVR_BTNS.find(b => inBox(t, b)); if (b) { setNvr(b.n); go = true; } }
+      if (go) { reset(); scene = 'play'; }
+    },
+    draw() { drawDisconnected('영상 연결이 끊겼어요', CONTROLS); },
+  },
+  play: {
+    update(dt) {
+      if (pressed('KeyP') || pressed('Escape')) { pauseGame('pause'); return; }
+      if (pressed('KeyC')) { pauseGame('reconnect'); return; }
+      updatePlay(dt);
+    },
+    draw() { drawWall(true); },
+  },
+  pause: {
+    update() {
+      const resume = pressed('KeyP') || pressed('Escape') || pressed('KeyC') || pressed('Enter') || pressed('Space');
+      let tapped = false;
+      while (taps.length) { const t = taps.shift(); if (inBox(t, BUTTONS.sound)) setMuted(!muted); else tapped = true; }
+      if (resume || tapped) { state.pauseReason = ''; scene = 'play'; }
+    },
+    draw() {
+      drawWall(false);
+      ctx.fillStyle = 'rgba(8,12,26,.8)'; ctx.fillRect(0, 136, W, 900);
+      if (state.pauseReason === 'reconnect') {
+        text('영상이 다시 연결됐어요', W / 2, 470, 38, '#7fe0a8', 'center', '800');
+        text('게임은 여기서 멈춰 있어요.', W / 2, 540, 24, '#e9f2ff');
+        text('(실제 앱에서는 이때 CCTV 영상으로 돌아가요)', W / 2, 580, 21, '#8fa3c9');
+        ctx.fillStyle = BRAND; rrect(110, 660, 500, 96, 20); ctx.fill();
+        text('다시 끊김 시뮬레이션 · 이어하기', W / 2, 708, 26, '#ffffff', 'center', '800');
+      } else {
+        text('일시정지', W / 2, 520, 44, '#ffffff', 'center', '800');
+        text('화면을 탭하면 이어서 해요 (P)', W / 2, 590, 24, '#c8d4ea');
+      }
+    },
+  },
+  over: {
+    update(dt) {
+      state.overT += dt;
+      const go = pressed('KeyR') || pressed('Enter') || pressed('Space');
+      let tapped = false, change = pressed('Escape') || pressed('KeyN');
+      while (taps.length) { const t = taps.shift(); if (inBox(t, OVER_BTNS.change)) change = true; else tapped = true; }
+      if (state.overT > 0.8 && change) { scene = 'title'; return; }
+      if (state.overT > 0.8 && (go || tapped)) { reset(); scene = 'play'; }
+    },
+    draw() {
+      drawWall(false);
+      ctx.fillStyle = 'rgba(8,12,26,.9)'; rrect(60, 330, 600, 630, 28); ctx.fill();
+      text(state.gained || '영업 종료', W / 2, 400, 40, state.newBest ? '#ffd23f' : '#ffffff', 'center', '800');
+      text('배지를 모두 잃었어요', W / 2, 452, 22, '#c8d4ea');
+      text(`점수 ${state.score}`, W / 2, 540, 52, '#ffffff', 'center', '800');
+      text(`최고 점수 ${best}`, W / 2, 604, 26, '#ffd23f');
+      text(`${NVR[nvr].label} · 잡은 도둑 ${state.caught}명 · LEVEL ${state.level} · ${Math.floor(state.t)}초`, W / 2, 652, 22, '#c8d4ea');
+      const a = OVER_BTNS.again, c = OVER_BTNS.change;
+      ctx.fillStyle = BRAND; rrect(a.x, a.y, a.w, a.h, 20); ctx.fill();
+      text('한 판 더 (탭 / Enter)', W / 2, a.y + a.h / 2, 28, '#ffffff', 'center', '800');
+      ctx.fillStyle = '#1c2742'; rrect(c.x, c.y, c.w, c.h, 18); ctx.fill(); ctx.strokeStyle = BRAND; ctx.lineWidth = 2; ctx.stroke();
+      text('채널 바꾸기 (Esc)', W / 2, c.y + c.h / 2, 24, '#ffffff', 'center', '700');
+      drawLogo(W / 2 - 60, 882, 120, 8);
+    },
+  },
+};
+
+// ---- Loop: fixed step, frame time clamped ---------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear();
+  if (scene !== 'play' && scene !== 'pause' && scene !== 'title' && scene !== 'over') taps.length = 0;
+}
+let last, acc = 0, ALPHA = 1;
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now;
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP;
+  drawFrame();
+}
+function drawFrame() { scenes[scene].draw(); }
+function frame() { tick(); requestAnimationFrame(frame); }
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+// ---- What a check can read and drive (?manual=1 stops the loop; players never see it) ----
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  get events() { return events; },
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+reset();
+scene = params.get('scene') || 'title';
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+</body>
+</html>
