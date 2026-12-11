@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>키퍼 사각지대</title>
+<style>
+  * { margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+  iframe { display: block; width: 100%; height: 100%; border: 0; }
+</style>
+</head>
+<body>
+  <iframe
+    src="https://mingyuhh.github.io/keeper-game-blindspot/"
+    title="키퍼 사각지대"
+    allow="fullscreen; autoplay; gamepad"
+    allowfullscreen></iframe>
+  <script>
+    // 키 입력이 바로 게임으로 가도록 iframe에 포커스
+    document.querySelector('iframe').focus();
+  </script>
+</body>
+</html>

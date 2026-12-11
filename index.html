@@ -106,6 +106,12 @@
     margin: 0 auto;
     gap: 22px;
   }
+  /* 홀수 개일 때 마지막 카드는 가운데 정렬 */
+  .game:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+    justify-self: center;
+    width: calc(50% - 11px);
+  }
   .game {
     position: relative;
     display: flex; flex-direction: column; align-items: center;
@@ -191,6 +197,7 @@
 
   @media (max-width: 600px) {
     .games { grid-template-columns: 1fr; }
+    .game:last-child:nth-child(odd) { width: auto; justify-self: stretch; }
     .game.selected::before { display: none; }
     .hud { font-size: 9px; }
   }
@@ -247,6 +254,13 @@
         <span class="icon">🕸️</span>
         <span class="name">스파이더 스윙</span>
         <span class="desc">거미줄을 쏘아 밤의 도시<br>빌딩 사이를 날아가세요</span>
+        <span class="start">PRESS START</span>
+      </a>
+      <a class="game" href="./blind-spot/">
+        <span class="no">05</span>
+        <span class="icon">🥷</span>
+        <span class="name">키퍼 사각지대</span>
+        <span class="desc">CCTV 감시 구역을 피해<br>매장 속 돔캠 10대를 모으세요</span>
         <span class="start">PRESS START</span>
       </a>
     </nav>
